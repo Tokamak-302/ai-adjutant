@@ -390,7 +390,7 @@ func _update_target(_dt: float) -> void:
 			target = null
 		elif target.is_air() and not can_attack_air:
 			target = null
-		elif order_mode != "attack_target" and _horizontal_dist(target.get_horizontal_position()) > maxf(aggro + 3.0, 10.0):
+		elif order_mode != "attack_target" and _horizontal_dist(target.get_horizontal_position()) > maxf(aggro + 3.0, atk_range + 3.0):
 			target = null
 	if target == null and order_mode == "attack_target":
 		if order_target != null and is_instance_valid(order_target) and order_target.alive:
@@ -400,7 +400,7 @@ func _update_target(_dt: float) -> void:
 			order_mode = "idle"
 	if target == null and order_mode != "attack_target" and target_scan_timer <= 0.0:
 		target_scan_timer = SCAN_INTERVAL
-		target = game.find_nearest_enemy(self, aggro, can_attack_air, true)
+		target = game.find_nearest_enemy(self, maxf(aggro, atk_range + 2.0), can_attack_air, true)
 		if target != null and target.is_air() and not can_attack_air:
 			target = null
 		if target != null and is_creep and _horizontal_dist(target.get_horizontal_position()) > leash_radius:

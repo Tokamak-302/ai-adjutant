@@ -1131,7 +1131,7 @@ func _choose_scout_target() -> Dictionary:
 # Pings
 # ---------------------------------------------------------------------------
 
-func receive_ping(type: String, pos: Vector3) -> Dictionary:
+func receive_ping(type: String, pos: Vector3, automatic: bool = false) -> Dictionary:
 	if game_over:
 		return {"ok": false, "reason": "战斗已经结束"}
 	if not GameData.PING_ORDER.has(type):
@@ -1156,13 +1156,17 @@ func receive_ping(type: String, pos: Vector3) -> Dictionary:
 		"cluster_index": -1,
 		"building_id": 0,
 		"scout_complete": false,
+		"auto": automatic,
 	}
 	if type == "production":
 		ping["barracks_type"] = _first_missing_type()
 	ping["marker_visible"] = game.visual_enabled
 	game.spawn_ping_marker(id, pos, GameData.PING_PENDING_COLOR, true, type)
 	pings_by_id[id] = ping
-	game.add_log("收到指令：%s" % GameData.ping_label(type))
+	if automatic:
+		game.add_log("AI 自动下令：%s" % GameData.ping_label(type))
+	else:
+		game.add_log("收到指令：%s" % GameData.ping_label(type))
 	_trim_ping_history()
 	return {"ok": true, "id": id}
 
@@ -1172,8 +1176,42 @@ func cancel_ping(id: int) -> void:
 	var ping: Dictionary = pings_by_id[id]
 	if String(ping.get("status", "")) in ["completed", "canceled", "rejected"]:
 		return
+	var was_active: bool = String(ping.get("status", "")) == "accepted"
+	var canceled_type: String = String(ping["type"])
 	_finish_ping(ping, "canceled", "已取消")
-	game.add_log("指令已取消：%s" % GameData.ping_label(String(ping["type"])))
+	game.add_log("指令已取消：%s" % GameData.ping_label(canceled_type))
+	# If the player cancels an attack and the remaining army is not strong enough
+	# to press on, the commander preserves it with an automatic retreat.
+	if was_active and canceled_type in ["attack", "all_in"]:
+		if _accepted_ping("attack").is_empty() and _accepted_ping("all_in").is_empty():
+			_auto_retreat_if_understrength()
+
+func _force_sufficient_for_attack() -> bool:
+	var units: Array[Unit] = _field_units()
+	if units.size() < ATTACK_POWER_MIN:
+		return false
+	if _enemy_intel_ready():
+		return army_power >= maxf(enemy_power_estimate, 1.0) * ATTACK_RATIO
+	return units.size() >= DOOM_PUSH_ARMY
+
+func _auto_retreat_if_understrength() -> void:
+	if game_over:
+		return
+	if not _accepted_ping("retreat").is_empty() or squad_state == "retreating":
+		return
+	if _force_sufficient_for_attack():
+		return
+	var units: Array[Unit] = _field_units()
+	if units.is_empty():
+		return
+	var result: Dictionary = receive_ping("retreat", _retreat_point(units), true)
+	if not bool(result.get("ok", false)):
+		return
+	var ping: Dictionary = pings_by_id.get(int(result.get("id", 0)), {})
+	if ping.is_empty():
+		return
+	# This is the commander's own decision, so it does not wait for player input.
+	_decide_ping(ping)
 
 func _first_missing_type() -> String:
 	var total: int = _own_barracks_total()
@@ -1256,7 +1294,10 @@ func _decide_ping(ping: Dictionary) -> void:
 		if key != "ok":
 			ping[key] = verdict[key]
 	game.set_ping_color(int(ping["id"]), GameData.PING_ACCEPTED_COLOR)
-	game.add_log("接受指令：%s" % GameData.ping_label(type))
+	if bool(ping.get("auto", false)):
+		game.add_log("AI 自动执行：%s" % GameData.ping_label(type))
+	else:
+		game.add_log("接受指令：%s" % GameData.ping_label(type))
 	# Apply any formation state changes before the accept line is announced.
 	if type == "attack" or type == "all_in":
 		_on_attack_ping_accepted(ping)
@@ -1690,7 +1731,10 @@ func _announce_accept(ping: Dictionary) -> void:
 		"rally":
 			_announce("收到，集结点已设在这里并持续保留，直到你取消；新兵会优先前往集结点。", "neutral", "speech")
 		"retreat":
-			_announce("收到，保存兵力，全军撤退！", "warning", "speech")
+			if bool(ping.get("auto", false)):
+				_announce("进攻已取消，兵力不足以继续推进，我下令全军撤退！", "warning", "speech")
+			else:
+				_announce("收到，保存兵力，全军撤退！", "warning", "speech")
 		"scout":
 			_announce("收到，派斥候去侦察。", "neutral", "speech")
 		"expand":

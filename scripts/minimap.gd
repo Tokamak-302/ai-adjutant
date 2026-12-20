@@ -6,6 +6,7 @@ signal map_clicked(world_pos: Vector3)
 
 const MAP_WORLD_SIZE := 160.0
 const HALF_WORLD := 80.0
+const MAP_ROTATION := -PI * 0.25
 
 var game: Game = null
 var terrain_texture: ImageTexture = null
@@ -36,11 +37,35 @@ func _update_map_rect() -> void:
 	var side: float = maxf(10.0, minf(size.x, size.y) - 8.0)
 	map_rect = Rect2((size - Vector2(side, side)) * 0.5, Vector2(side, side))
 
+func _map_polygon() -> PackedVector2Array:
+	var center: Vector2 = map_rect.get_center()
+	var radius: float = map_rect.size.x * 0.5
+	return PackedVector2Array([
+		center + Vector2(0.0, -radius),
+		center + Vector2(radius, 0.0),
+		center + Vector2(0.0, radius),
+		center + Vector2(-radius, 0.0),
+	])
+
+## The minimap is rotated 45 degrees so its "up" matches the isometric camera's forward direction.
 func world_to_screen(world: Vector3) -> Vector2:
-	return map_rect.position + Vector2(
-		clampf((world.x + HALF_WORLD) / MAP_WORLD_SIZE, 0.0, 1.0),
-		clampf((world.z + HALF_WORLD) / MAP_WORLD_SIZE, 0.0, 1.0)
-	) * map_rect.size
+	var center: Vector2 = map_rect.get_center()
+	var texture_side: float = map_rect.size.x / sqrt(2.0)
+	var normalized := Vector2(
+		clampf(world.x / MAP_WORLD_SIZE, -0.5, 0.5),
+		clampf(world.z / MAP_WORLD_SIZE, -0.5, 0.5)
+	)
+	return center + normalized.rotated(MAP_ROTATION) * texture_side
+
+func screen_to_world(screen: Vector2) -> Vector3:
+	var center: Vector2 = map_rect.get_center()
+	var texture_side: float = map_rect.size.x / sqrt(2.0)
+	var normalized: Vector2 = (screen - center).rotated(-MAP_ROTATION) / texture_side
+	return Vector3(
+		clampf(normalized.x, -0.5, 0.5) * MAP_WORLD_SIZE,
+		0.0,
+		clampf(normalized.y, -0.5, 0.5) * MAP_WORLD_SIZE
+	)
 
 func _bake_terrain() -> void:
 	terrain_texture = null
@@ -67,11 +92,19 @@ func _bake_terrain() -> void:
 func _draw() -> void:
 	_update_map_rect()
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.035, 0.05, 0.07, 1.0), true)
+	var outer: PackedVector2Array = _map_polygon()
 	if game == null:
-		draw_rect(map_rect, Color(0.25, 0.33, 0.42, 1.0), false, 1.0)
+		draw_colored_polygon(outer, Color(0.05, 0.08, 0.11, 1.0))
+		outer.append(outer[0])
+		draw_polyline(outer, Color(0.25, 0.33, 0.42, 1.0), 1.0, true)
 		return
+	draw_colored_polygon(outer, Color(0.035, 0.05, 0.07, 1.0))
 	if terrain_texture != null:
-		draw_texture_rect(terrain_texture, map_rect, false)
+		var center: Vector2 = map_rect.get_center()
+		var texture_side: float = map_rect.size.x / sqrt(2.0)
+		draw_set_transform(center, MAP_ROTATION, Vector2.ONE)
+		draw_texture_rect(terrain_texture, Rect2(Vector2(-texture_side, -texture_side) * 0.5, Vector2(texture_side, texture_side)), false)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# Resource nodes are gold pips; their ownership is visible in the 3D view.
 	for node in game.resource_nodes:
@@ -98,7 +131,7 @@ func _draw() -> void:
 		])
 		draw_colored_polygon(diamond, special_color)
 
-	# Buildings: footprint-sized blocks in team colors.
+	# Buildings: footprint-sized diamonds in team colors (following the rotated map).
 	for building in game.buildings:
 		if not is_instance_valid(building) or not building.alive:
 			continue
@@ -108,13 +141,18 @@ func _draw() -> void:
 		var extent: float = 2.0
 		if building.building_kind != "tower":
 			extent = 4.0
-		var top_left: Vector2 = world_to_screen(building.global_position + Vector3(-extent, 0.0, -extent))
-		var bottom_right: Vector2 = world_to_screen(building.global_position + Vector3(extent, 0.0, extent))
-		var rect: Rect2 = Rect2(top_left, bottom_right - top_left)
-		draw_rect(rect, building_color, true)
-		draw_rect(rect, Color(0.02, 0.02, 0.02, 0.85), false, 1.0)
+		var corners: PackedVector2Array = PackedVector2Array([
+			world_to_screen(building.global_position + Vector3(-extent, 0.0, -extent)),
+			world_to_screen(building.global_position + Vector3(extent, 0.0, -extent)),
+			world_to_screen(building.global_position + Vector3(extent, 0.0, extent)),
+			world_to_screen(building.global_position + Vector3(-extent, 0.0, extent)),
+		])
+		draw_colored_polygon(corners, building_color)
+		var outline: PackedVector2Array = PackedVector2Array(corners)
+		outline.append(corners[0])
+		draw_polyline(outline, Color(0.02, 0.02, 0.02, 0.85), 1.0, true)
 		if building.building_kind == "hq":
-			draw_circle(rect.get_center(), 2.2, Color(0.98, 0.96, 0.88, 0.85))
+			draw_circle(world_to_screen(building.global_position), 2.2, Color(0.98, 0.96, 0.88, 0.85))
 
 	# Units: small dots. Allies blue, enemies red, neutral gray.
 	for unit in game.units:
@@ -153,19 +191,15 @@ func _draw() -> void:
 		closed.append(camera_polygon[0])
 		draw_polyline(closed, Color(1.0, 0.98, 0.78, 0.9), 1.5, true)
 
-	draw_rect(map_rect, Color(0.45, 0.58, 0.70, 0.9), false, 1.0)
+	var border: PackedVector2Array = PackedVector2Array(outer)
+	border.append(outer[0])
+	draw_polyline(border, Color(0.45, 0.58, 0.70, 0.9), 1.0, true)
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mouse_event: InputEventMouseButton = event
 		if mouse_event.button_index == MOUSE_BUTTON_LEFT and mouse_event.pressed:
 			_update_map_rect()
-			if map_rect.has_point(mouse_event.position):
-				var normalized: Vector2 = (mouse_event.position - map_rect.position) / map_rect.size
-				var world: Vector3 = Vector3(
-					normalized.x * MAP_WORLD_SIZE - HALF_WORLD,
-					0.0,
-					normalized.y * MAP_WORLD_SIZE - HALF_WORLD
-				)
-				map_clicked.emit(world)
+			if Geometry2D.is_point_in_polygon(mouse_event.position, _map_polygon()):
+				map_clicked.emit(screen_to_world(mouse_event.position))
 				accept_event()

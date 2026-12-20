@@ -619,7 +619,7 @@ func unit_perform_attack(attacker: Unit, target: Entity) -> void:
 		_apply_attack_damage(attacker, target, target.get_horizontal_position(), dmg, attacker.splash)
 		_spawn_attack_visual(attacker, target, attacker.projectile)
 
-func _apply_attack_damage(attacker: Entity, target: Entity, center: Vector3, dmg: float, splash: float) -> void:
+func _apply_attack_damage(attacker: Entity, target: Variant, center: Vector3, dmg: float, splash: float) -> void:
 	var source: Node = attacker if is_instance_valid(attacker) else null
 	if splash > 0.0:
 		var victims: Array[Entity] = []
@@ -646,6 +646,7 @@ func _launch_projectile(attacker: Unit, target: Entity, dmg: float) -> void:
 		node = _make_projectile_visual(kind)
 		effects_root.add_child(node)
 		node.global_position = start_pos
+		node.set_meta("expire_at", sim_time + duration + 2.0)
 	projectiles.append({
 		"attacker": attacker,
 		"target": target,
@@ -686,18 +687,18 @@ func _update_projectiles(dt: float) -> void:
 	var alive_list: Array[Dictionary] = []
 	for proj in projectiles:
 		proj["remaining"] = float(proj["remaining"]) - dt
-		var target: Entity = proj["target"]
+		var target: Variant = proj.get("target")
 		if is_instance_valid(target) and target.alive:
 			proj["end"] = target.get_aim_position() + Vector3(0.0, 0.8 if not target.is_building() else 1.0, 0.0)
 		var duration: float = maxf(0.001, float(proj["duration"]))
 		if float(proj["remaining"]) <= 0.0:
-			var attacker: Entity = proj["attacker"]
+			var attacker: Variant = proj.get("attacker")
 			if is_instance_valid(attacker):
 				var center: Vector3 = proj["end"]
 				_apply_attack_damage(attacker, target, Vector3(center.x, 0.0, center.z), float(proj["damage"]), float(proj["splash"]))
 				if float(proj["splash"]) > 0.0 and is_instance_valid(target):
 					_spawn_impact_visual(center)
-			var pnode: Node = proj.get("node")
+			var pnode: Variant = proj.get("node")
 			if pnode != null and is_instance_valid(pnode):
 				pnode.queue_free()
 			continue
@@ -707,11 +708,26 @@ func _update_projectiles(dt: float) -> void:
 		var pos: Vector3 = start_pos.lerp(end_pos, t)
 		if String(proj["kind"]) == "mortar":
 			pos.y += sin(PI * t) * 2.6
-		var node: MeshInstance3D = proj.get("node")
+		var node: Variant = proj.get("node")
 		if node != null and is_instance_valid(node):
 			node.global_position = pos
 		alive_list.append(proj)
 	projectiles = alive_list
+
+func _cleanup_transients() -> void:
+	if effects_root == null:
+		return
+	for node in effects_root.get_children():
+		var expire_at: Variant = node.get_meta("expire_at", -1.0)
+		if float(expire_at) >= 0.0 and sim_time >= float(expire_at):
+			node.queue_free()
+
+func _clear_transients() -> void:
+	projectiles.clear()
+	if effects_root == null:
+		return
+	for node in effects_root.get_children():
+		node.queue_free()
 
 func _spawn_impact_visual(pos: Vector3) -> void:
 	if not visual_enabled or effects_root == null:
@@ -731,6 +747,7 @@ func _spawn_impact_visual(pos: Vector3) -> void:
 	m.material_override = mat
 	m.position = pos
 	effects_root.add_child(m)
+	m.set_meta("expire_at", sim_time + 1.2)
 	var t := create_tween()
 	t.tween_property(m, "scale", Vector3(1.8, 1.0, 1.8), 0.22)
 	t.parallel().tween_property(mat, "albedo_color", Color(1.0, 0.45, 0.15, 0.0), 0.22)
@@ -972,6 +989,7 @@ func _check_game_over() -> void:
 		running = false
 		result = "victory"
 		result_detail = "黑棘城邦的总部全部被摧毁。"
+		_clear_transients()
 		if ai != null:
 			ai.on_game_over(true)
 	elif ally_hqs.is_empty():
@@ -979,6 +997,7 @@ func _check_game_over() -> void:
 		running = false
 		result = "defeat"
 		result_detail = "银溪城邦的总部全部被摧毁。"
+		_clear_transients()
 		if ai != null:
 			ai.on_game_over(false)
 
@@ -1063,6 +1082,7 @@ func step_sim(dt: float) -> void:
 			u._process_step(dt)
 	_resolve_unit_overlaps()
 	_update_projectiles(dt)
+	_cleanup_transients()
 	_update_waves()
 	if ai != null:
 		ai.tick(dt)
@@ -1105,6 +1125,7 @@ func spawn_effect_line(from: Vector3, to: Vector3, color: Color, duration: float
 		var basis := Basis(right, up, dir)
 		m.basis = basis
 	effects_root.add_child(m)
+	m.set_meta("expire_at", sim_time + duration + 1.0)
 	var t := create_tween()
 	t.tween_property(m, "scale", Vector3(0.01, 0.01, 1.0), duration)
 	t.tween_callback(m.queue_free)
@@ -1125,6 +1146,7 @@ func _spawn_death_visual(entity: Entity) -> void:
 	m.material_override = mat
 	m.position = entity.global_position + Vector3(0, 1.0, 0)
 	effects_root.add_child(m)
+	m.set_meta("expire_at", sim_time + 1.2)
 	var t := create_tween()
 	t.tween_property(m, "scale", Vector3(3.0, 3.0, 3.0), 0.3)
 	t.parallel().tween_property(m, "transparency", 1.0, 0.3)

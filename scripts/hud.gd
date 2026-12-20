@@ -1155,6 +1155,10 @@ func _update_ping_chips(ai: AICommander) -> void:
 func _on_ping_status_changed(ping: Dictionary, ping_status: String) -> void:
 	var ping_type: String = String(ping.get("type", ""))
 	var ping_name: String = GameData.ping_name(ping_type)
+	if bool(ping.get("auto", false)):
+		if ping_status == "accepted":
+			show_notice("AI 自动下令：%s" % ping_name, C_ACCENT, 3.5)
+		return
 	match ping_status:
 		"pending":
 			show_notice("指令已发出，AI 正在评估：%s" % ping_name, C_TEXT, 3.0)
@@ -1205,7 +1209,7 @@ func _make_ping_chip(ping: Dictionary) -> PanelContainer:
 	var text_column: VBoxContainer = VBoxContainer.new()
 	text_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	text_column.add_theme_constant_override("separation", 1)
-	var title: Label = _label(GameData.ping_name(ping_type), 12, C_TEXT)
+	var title: Label = _label(("AI 自动 · " if bool(ping.get("auto", false)) else "") + GameData.ping_name(ping_type), 12, C_TEXT)
 	var detail: Label = _label(status_text, 11, status_color if ping_status == "rejected" else C_DIM, true)
 	text_column.add_child(title)
 	text_column.add_child(detail)
@@ -1354,21 +1358,26 @@ func _detect_voice() -> void:
 		return
 	if DisplayServer.get_name() == "headless":
 		return
-	if OS.get_name() == "Windows":
-		# Godot's OneCore TTS backend is unavailable on some Windows setups, while the
-		# desktop SAPI voices are. Probe asynchronously in a hidden PowerShell process so
-		# the first frame never blocks, and restricted environments show "unavailable".
-		_voice_backend = "sapi"
-		_start_sapi_probe()
-		return
+	# Godot's native TTS driver reads the installed Windows voices directly and
+	# speaks through the OS audio stack. Prefer Simplified Chinese, then any zh voice.
 	var voices: Array[Dictionary] = DisplayServer.tts_get_voices()
+	var fallback_id: String = ""
 	for voice in voices:
-		var language: String = String(voice.get("language", ""))
+		var language: String = String(voice.get("language", "")).replace("-", "_").to_lower()
 		var voice_name: String = String(voice.get("name", ""))
-		if language.begins_with("zh") or voice_name.contains("Chinese") or voice_name.contains("中文"):
+		if language.begins_with("zh_cn") or voice_name.contains("Huihui") or voice_name.contains("慧慧"):
 			_voice_id = String(voice.get("id", ""))
 			_voice_backend = "display"
 			break
+		if fallback_id == "" and (language.begins_with("zh") or voice_name.contains("Chinese") or voice_name.contains("中文")):
+			fallback_id = String(voice.get("id", ""))
+	if _voice_backend == "none" and fallback_id != "":
+		_voice_id = fallback_id
+		_voice_backend = "display"
+	if _voice_backend == "none" and OS.get_name() == "Windows":
+		# Fallback for machines whose native speech stack lists no voices.
+		_voice_backend = "sapi"
+		_start_sapi_probe()
 
 func _start_sapi_probe() -> void:
 	_voice_probe_pending = true
@@ -1626,9 +1635,11 @@ func _show_result() -> void:
 	var total_pings: int = 0
 	var rejected_pings: int = 0
 	if game.ai != null:
-		total_pings = game.ai.pings_by_id.size()
 		for key in game.ai.pings_by_id.keys():
 			var ping: Dictionary = game.ai.pings_by_id[key]
+			if bool(ping.get("auto", false)):
+				continue
+			total_pings += 1
 			if String(ping.get("status", "")) == "rejected":
 				rejected_pings += 1
 	result_stats.text = "用时 %s · 敌军波次 %d · 玩家指令 %d 条（被拒绝 %d 条）" % [

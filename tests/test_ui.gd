@@ -47,7 +47,7 @@ func _run() -> void:
 		return
 	var unit: Unit = scene.game.get_team_units(0)[0]
 	var unit_screen: Vector2 = scene.camera.unproject_position(unit.get_aim_position())
-	var picked: Entity = scene._pick_entity_at(unit_screen)
+	var picked: Node3D = scene._pick_entity_at(unit_screen)
 	if picked == null:
 		_fail("clicking a unit's screen position should pick an entity")
 		return
@@ -58,7 +58,7 @@ func _run() -> void:
 	var candidates: Array = scene._candidate_entities()
 	var has_other_team: bool = false
 	for candidate in candidates:
-		if (candidate as Entity).team != 0:
+		if int(candidate.get("team")) != 0:
 			has_other_team = true
 			break
 	if not has_other_team:

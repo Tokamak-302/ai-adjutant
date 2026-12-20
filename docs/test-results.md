@@ -7,11 +7,13 @@
 | 测试 | 命令 | 结果 |
 | --- | --- | --- |
 | 地图生成与寻路 | `--headless --path . --script tests/test_map.gd` | 通过：8 个种子下地形、高台/坡道、资源点、特殊点、基地布局与基地间 A* 可达性检查均通过 |
-| 寻路与模拟性能 | `--headless --path . --script tests/test_perf.gd` | 200 次寻路平均 1.05 ms/次；22 单位模拟 5.81 ms/步；AI 基础模拟 0.36 ms/步。地形高地/遮挡更多、并加入单位碰撞阻挡后，寻路与单位模拟比上一版更慢 |
+| 寻路与模拟性能 | `--headless --path . --script tests/test_perf.gd` | 加入流场与战争迷雾后：200 次 A* 寻路平均 2.13 ms/次；22 单位模拟 12.21 ms/步；AI 基础模拟 1.99 ms/步。数值受测试机负载影响 |
 | 战略 ping 接口 | `--headless --path . --script tests/test_pings.gd` | 通过：8 种指令的接受/拒绝、覆盖、取消、生产完成、侦察完成、扩张判定、宽松进攻判定与全员进攻均通过；17 项 PASS，`t=118.8`，`failures=0` |
 | 编队与波次规则 | `--headless --path . --script tests/test_formation.gd` | 通过：预备队编队、兵力合并、增援、全员进攻、临时集结点、撤退全到达；防守只在基地内补塔且不调动、不取消任何部队，基地外防守被拒绝；40 项 PASS，`t=21.6`，`failures=0` |
 | 持续集结规则 | `--headless --path . --script tests/test_rally.gd` | 通过：非集结点部队也能接受进攻、持续集结不影响已出发编队、新兵优先去集结点、基地遇袭时预备队回防而进攻编队继续、危机解除后预备队返回、取消集结；17 项 PASS，`t=19.0`，`failures=0` |
-| 开始菜单、选择与光标 | `--headless --path . --script tests/test_ui.gd` | 通过：开始菜单等待玩家、开始按钮、帮助暂停/恢复、任意阵营单位/建筑点击与拖框、多选摘要、资源点/特殊点选择信息、ping 模式清除选择与再次点击取消、8 种光标形状互不相同且与实际指令对应；全部检查通过 |
+| 开始菜单、选择与光标 | `--headless --path . --script tests/test_ui.gd` | 通过：开始菜单等待玩家、开始按钮、战争迷雾隐藏敌方总部、小地图显示白色镜头范围框、帮助暂停/恢复、当前可见目标点击与拖框、多选摘要、资源点/特殊点选择信息、ping 模式清除选择与再次点击取消、8 种光标形状互不相同且与实际指令对应；全部检查通过 |
+| 战争迷雾 | `--headless --path . --script tests/test_fog.gd` | 通过：己方总部初始可见、敌方总部和敌方资源点初始隐藏、初始可见格为有限区域、已探索包含可见、揭示后敌方总部可见、失去视野后重新隐藏、已探索静态资源仍可见；`failures=0` |
+| 流场寻路 | `--headless --path . --script tests/test_flow.gd` | 通过：基地出口到敌方出口的流场路径可达、步数有界、单位阻挡不打乱共享流场、A* 回退可用、流场缓存可清理；`failures=0` |
 | 细节优化回归 | `--headless --path . --script tests/test_details.gd` | 通过：无侦察扩张 ping、1 分钟内裸双开、波次构成 ×1.5、重叠单位分离、远程/攻城射程 +50%、弹速与收入检查；种子 1/42/2026 的基地高台、单坡道出口、基地间直线受阻和更多高地检查也全部通过；`failures=0` |
 | 无压力经济 | `--headless --path . --script tests/test_economy.gd -- 3.75 7200 42` | 通过：收入 3.75/秒、并行施工与更高产能优先级下，60 人口在 500.7 秒达到，第二座总部在 240.9 秒放下；终局 3 总部、6 兵营、2 防御塔、资源 10810（达到人口上限后资源不再消耗） |
 | 修复回归 | `--headless --path . --script tests/test_fixes.gd` | 通过：6 兵种 HP 为原值 70%、小地图旋转映射、特效定时清理与游戏结束清理、远程单位在 9.5m 处索敌成功、弱兵力自动撤退/强兵力不撤退；`failures=0` |
@@ -19,6 +21,16 @@
 | AI 对局回归 | `--headless --path . --script tests/test_ai.gd -- <步数> <种子>` | 用于长局回归；结果见下节 |
 
 说明：Godot 在部分 Windows 环境会打印 `Failed to read the root certificate store`，这是引擎读取系统证书存储的提示，不影响本项目运行。脚本退出码可能因此非 0，判断游戏结果以日志中的 `GAME OVER` / `end` 行和 `failures=0` / `PASS` 为准。
+
+## 折跃施工、流场寻路与战争迷雾轮（2026-12-21）
+
+- **折跃施工特效**：`scripts/building.gd` 的施工外观改为星灵式折跃：地面旋转法阵、中心光柱、两层轨道光环，建筑本体在施工期呈未完成全息状态并随进度实体化；新增 `shaders/warp_disk.gdshader`、`shaders/warp_column.gdshader`。施工 HP 仍从 10% 线性增长，摧毁不退款，AI 仍可并行施工；`test_upgrades.gd` 11 项全部通过。
+- **共享战争迷雾**：`scripts/game.gd` 每 0.2 秒根据现役 AI 单位的视野半径（+1.5 米）和 AI 建筑的 11 米视野计算 40×40 `visible_cells` / `explored_cells`，并保留已探索记忆。新增 `scripts/fog_overlay.gd` 与 `shaders/fog_of_war.gdshader` 渲染 3D 迷雾；`scripts/minimap.gd` 使用同一张迷雾纹理并过滤不可见信标；`scripts/main.gd` 与 `scripts/hud.gd` 的选中/拖框/信息面板只显示当前可见的敌方/中立目标，已探索资源点和特殊点仍可查看。`test_fog.gd` 8 项、`test_ui.gd` 全部检查通过。
+- **小地图镜头白框**：`scripts/main.gd` 每帧把四个视口角投影到地面并换算成小地图坐标，写入 `minimap.camera_polygon`；小地图以白色线绘制当前镜头范围，打开模态面板或开始菜单时会隐藏。`test_ui.gd` 断言该多边形至少 3 个点。
+- **地面流场寻路**：`scripts/map_data.gd` 按目标缓存共享流场（`FLOW_CACHE_LIMIT=48`），单位常规移动沿共享流场前进，A* 作为回退；路径搜索不再把其他单位当作硬障碍，单位间碰撞由舰体分离处理，减少大编队自行绕路和掉队。`test_flow.gd` 7 项全部通过，`test_formation` / `test_rally` / `test_pings` 仍通过（`test_pings` 末次 `t=124.6 failures=0`）。
+- **仇恨范围**：`scripts/data.gd` 中近战单位基础仇恨 `8.0 → 12.0` 米、斥候 `7.0 → 10.0` 米；`scripts/unit.gd` 对中立守卫强制基础仇恨至少 13 米、脱战半径至少 14 米。
+- **回归**：`test_map`、`test_details`、`test_fixes`、`test_formation`、`test_rally`、`test_ui`、`test_pings`、`test_economy`（`test_economy.gd -- 3.75 7200 42`：第二座总部 240.9 秒、60 人口 495.2 秒）、`test_upgrades`、`test_ai -- 1800 42` 均通过/正常结束，`total_errors=0`。未重新运行完整的 12 种子平衡回归；旧平衡记录见下文，当前 TTK/收入结论仍作已知偏差保留。
+- **截图**：`screenshots/fog-of-war.png`、`screenshots/warp-in.png`、`screenshots/gameplay.png`。
 
 ## 建筑施工、音效与语音回退修复（2026-12-21）
 
@@ -153,7 +165,9 @@ TTK 变化使这组结果明显弱于之前记录；为寻找补偿区间，又�
 以下截图已于 2026-12-21 修复轮后重新采集（小地图为随镜头旋转的菱形，语音按钮显示「语音 开」）。
 
 - 开始菜单：`screenshots/start-menu.png`
-- 游戏进行中（8 个指令按钮、新建筑模型、射程虚线圈）：`screenshots/gameplay.png`
+- 游戏进行中（战争迷雾、白色镜头范围框、8 个指令按钮、射程虚线圈）：`screenshots/gameplay.png`
+- 战争迷雾与共享视野：`screenshots/fog-of-war.png`
+- 建筑折跃施工特效：`screenshots/warp-in.png`
 - 单位单选信息面板：`screenshots/selection-unit.png`
 - 多选信息面板：`screenshots/selection-group.png`
 - 资源点信息面板：`screenshots/resource-info.png`

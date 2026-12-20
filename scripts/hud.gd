@@ -779,6 +779,8 @@ func set_selection(entities: Array) -> void:
 	var valid: Array = []
 	for entry in entities:
 		if is_instance_valid(entry) and bool(entry.get("alive")):
+			if game != null and not game.is_entity_visible(entry):
+				continue
 			valid.append(entry)
 	_selection_entities = valid
 	if selection_panel == null:
@@ -801,6 +803,8 @@ func _refresh_selection() -> void:
 	var valid: Array = []
 	for entry in _selection_entities:
 		if is_instance_valid(entry) and bool(entry.get("alive")):
+			if game != null and not game.is_entity_visible(entry):
+				continue
 			valid.append(entry)
 	if valid.size() != _selection_entities.size():
 		set_selection(valid)

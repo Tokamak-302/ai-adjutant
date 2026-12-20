@@ -31,6 +31,22 @@ func _run() -> void:
 		return
 	print("PASS start button starts the game")
 
+	var own_hq: Building = scene.game.get_team_hqs(0)[0]
+	var enemy_hq: Building = scene.game.get_team_hqs(1)[0]
+	if not scene.game.is_entity_visible(own_hq):
+		_fail("own HQ must be visible in the shared fog of war")
+		return
+	if scene.game.is_entity_visible(enemy_hq):
+		_fail("enemy HQ must start hidden by fog of war")
+		return
+	if scene._candidate_entities().has(enemy_hq):
+		_fail("hidden enemy HQ must not be selectable")
+		return
+	if scene.hud.minimap.camera_polygon.size() < 3:
+		_fail("minimap should draw the white camera-view polygon")
+		return
+	print("PASS fog hides enemy HQ and minimap shows the camera frame")
+
 	scene.hud.show_help()
 	if not scene.game.paused:
 		_fail("help overlay should pause the running game")
@@ -55,6 +71,12 @@ func _run() -> void:
 	if boxed.is_empty():
 		_fail("a full-screen drag selection should select visible entities")
 		return
+	# Reveal the map for this UI-only test so hidden enemy/neutral information
+	# can be exercised; fog filtering itself is asserted above.
+	scene.game.visible_cells.fill(1)
+	scene.game.explored_cells.fill(1)
+	scene.game.visibility_revision += 1
+	scene.game._apply_visibility()
 	var candidates: Array = scene._candidate_entities()
 	var has_other_team: bool = false
 	for candidate in candidates:
@@ -62,7 +84,7 @@ func _run() -> void:
 			has_other_team = true
 			break
 	if not has_other_team:
-		_fail("selection candidates should include enemy and neutral entities")
+		_fail("revealed selection candidates should include enemy and neutral entities")
 		return
 	var inspect_target: Entity = null
 	for building in scene.game.get_team_buildings(1):

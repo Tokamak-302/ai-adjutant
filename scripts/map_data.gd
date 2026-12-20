@@ -54,6 +54,11 @@ var _nbr_idx: PackedInt32Array = PackedInt32Array()
 var _nbr_mid1: PackedInt32Array = PackedInt32Array()
 var _nbr_mid2: PackedInt32Array = PackedInt32Array()
 var _nbr_cost: PackedFloat32Array = PackedFloat32Array()
+# Shared Dijkstra distance fields for ground groups. All units heading toward
+# the same destination sample the same field, so they pick the same corridor
+# instead of each detouring around nearby friendly units.
+const FLOW_CACHE_LIMIT := 48
+var _flow_cache: Dictionary = {}
 
 func setup(map_seed: int) -> void:
 	seed_value = map_seed
@@ -74,6 +79,7 @@ func setup(map_seed: int) -> void:
 	enemy_ramp_cell = Vector2i(-1, -1)
 	ally_exit_cell = Vector2i(-1, -1)
 	enemy_exit_cell = Vector2i(-1, -1)
+	_flow_cache.clear()
 
 	_build_reservations()
 	_place_base_plateaus()
@@ -156,6 +162,7 @@ func set_footprint(kind: String, top_left: Vector2i, value: int) -> void:
 		var c: Vector2i = top_left + off
 		if in_bounds(c):
 			occupied[idx(c)] = value
+	_flow_cache.clear()
 
 func cell_to_world(cell: Vector2i, with_height: bool = true) -> Vector3:
 	var x := (float(cell.x) - 19.5) * CELL
@@ -207,14 +214,93 @@ func nearest_walkable(cell: Vector2i, ignore_occupied: bool = false) -> Vector2i
 	return _nearest_walkable(cell, ignore_occupied)
 
 func find_path(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false, avoid_units: bool = true) -> Array[Vector2i]:
-	# Units are only soft blockers: when the crowd makes a cell-unaware path
-	# impossible, fall back to the terrain-only route and let local avoidance
-	# slip the unit through over a few frames.
-	if not flying and avoid_units and not unit_blockers.is_empty():
-		var crowded := _find_path_core(start_cell, goal_cell, false, true)
-		if not crowded.is_empty():
-			return crowded
+	# Individual A* is terrain/building aware only. Friendly units are handled by
+	# local separation; putting them in the search grid makes groups splinter on
+	# long detours and is the main reason units used to straggle behind.
 	return _find_path_core(start_cell, goal_cell, flying, false)
+
+func _build_flow_field(goal_cell: Vector2i) -> Dictionary:
+	var goal: Vector2i = _nearest_walkable(goal_cell)
+	if goal.x < 0:
+		return {}
+	var key: int = idx(goal)
+	if _flow_cache.has(key):
+		return _flow_cache[key] as Dictionary
+	var dist: PackedFloat32Array = PackedFloat32Array()
+	dist.resize(N)
+	dist.fill(INF)
+	var closed: PackedByteArray = PackedByteArray()
+	closed.resize(N)
+	closed.fill(0)
+	var heap_idx: Array = []
+	var heap_f: Array = []
+	var start_idx: int = key
+	dist[start_idx] = 0.0
+	_heap_push(heap_idx, heap_f, start_idx, 0.0)
+	while heap_idx.size() > 0:
+		var cur_idx: int = _heap_pop(heap_idx, heap_f)
+		if closed[cur_idx] != 0:
+			continue
+		closed[cur_idx] = 1
+		var cur_g: float = dist[cur_idx]
+		var link_base: int = cur_idx * 8
+		var link_count: int = int(_nbr_count[cur_idx]) if _nbr_count.size() == N else 0
+		for k in range(link_count):
+			var ni: int = int(_nbr_idx[link_base + k])
+			if ni < 0 or occupied[ni] != 0 or closed[ni] != 0:
+				continue
+			var mid: int = int(_nbr_mid1[link_base + k])
+			if mid >= 0 and (occupied[mid] != 0 or occupied[int(_nbr_mid2[link_base + k])] != 0):
+				continue
+			var nd: float = cur_g + float(_nbr_cost[link_base + k])
+			if nd < dist[ni]:
+				dist[ni] = nd
+				_heap_push(heap_idx, heap_f, ni, nd)
+	var entry: Dictionary = {"goal": goal, "dist": dist}
+	_flow_cache[key] = entry
+	while _flow_cache.size() > FLOW_CACHE_LIMIT:
+		_flow_cache.erase(_flow_cache.keys()[0])
+	return entry
+
+func flow_next_cell(from_cell: Vector2i, goal_cell: Vector2i) -> Vector2i:
+	if not in_bounds(from_cell):
+		return Vector2i(-1, -1)
+	var field: Dictionary = _build_flow_field(goal_cell)
+	if field.is_empty():
+		return Vector2i(-1, -1)
+	var dist: PackedFloat32Array = field["dist"]
+	var cur_idx: int = idx(from_cell)
+	if occupied[cur_idx] != 0:
+		var nearest: Vector2i = _nearest_walkable(from_cell)
+		if nearest.x < 0:
+			return Vector2i(-1, -1)
+		from_cell = nearest
+		cur_idx = idx(from_cell)
+	var best_idx: int = -1
+	var best_dist: float = dist[cur_idx]
+	if best_dist == INF:
+		return Vector2i(-1, -1)
+	var link_base: int = cur_idx * 8
+	var link_count: int = int(_nbr_count[cur_idx]) if _nbr_count.size() == N else 0
+	for k in range(link_count):
+		var ni: int = int(_nbr_idx[link_base + k])
+		if ni < 0 or occupied[ni] != 0:
+			continue
+		var mid: int = int(_nbr_mid1[link_base + k])
+		if mid >= 0 and (occupied[mid] != 0 or occupied[int(_nbr_mid2[link_base + k])] != 0):
+			continue
+		if dist[ni] + 0.0001 < best_dist:
+			best_dist = dist[ni]
+			best_idx = ni
+	if best_idx < 0:
+		return Vector2i(-1, -1)
+	return Vector2i(best_idx % SIZE, best_idx / SIZE)
+
+func flow_goal_cell(goal_cell: Vector2i) -> Vector2i:
+	return _nearest_walkable(goal_cell)
+
+func clear_flow_cache() -> void:
+	_flow_cache.clear()
 
 func _find_path_core(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false, avoid_units: bool = false) -> Array[Vector2i]:
 	var out: Array[Vector2i] = []

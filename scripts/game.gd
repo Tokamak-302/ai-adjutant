@@ -7,7 +7,12 @@ const ENEMY_TEAM := 1
 const WAVE_BASE := 180.0
 const WAVE_INTERVAL := 120.0
 const BUILDING_GAP_CELLS := 1
+const FOG_PLANE_HEIGHT := 1.07
+const VISIBILITY_INTERVAL := 0.2
+const UNIT_VISION_BONUS := 1.5
+const BUILDING_VISION := 11.0
 const SfxManagerScript := preload("res://scripts/sfx_manager.gd")
+const FogOverlayScript := preload("res://scripts/fog_overlay.gd")
 
 var visual_enabled: bool = true
 var sfx_manager: Node = null
@@ -48,6 +53,12 @@ var income_total: Dictionary = {0: 0.0, 1: 0.0}
 var ping_markers: Dictionary = {}
 var projectiles: Array[Dictionary] = []
 var waves_enabled: bool = true
+var visible_cells: PackedByteArray = PackedByteArray()
+var explored_cells: PackedByteArray = PackedByteArray()
+var visibility_revision: int = 0
+var fog_overlay: MeshInstance3D = null
+var _visibility_timer: float = 0.0
+var _tree_entries: Array[Dictionary] = []
 var _step_count: int = 0
 var _accumulator: float = 0.0
 var _primary_hq_cache: Dictionary = {}
@@ -94,6 +105,16 @@ func start(p_seed: int, p_visual: bool = true) -> void:
 	ping_markers.clear()
 	projectiles.clear()
 	_primary_hq_cache.clear()
+	_tree_entries.clear()
+	visible_cells = PackedByteArray()
+	visible_cells.resize(MapData.N)
+	visible_cells.fill(0)
+	explored_cells = PackedByteArray()
+	explored_cells.resize(MapData.N)
+	explored_cells.fill(0)
+	visibility_revision = 0
+	_visibility_timer = 0.0
+	fog_overlay = null
 
 	terrain_root = Node3D.new()
 	terrain_root.name = "Terrain"
@@ -116,6 +137,7 @@ func start(p_seed: int, p_visual: bool = true) -> void:
 		sfx_manager.name = "Sfx"
 		add_child(sfx_manager)
 		_build_terrain()
+		_build_fog_overlay()
 	_spawn_resource_nodes()
 	_spawn_special_points()
 	_spawn_starting_bases()
@@ -123,6 +145,16 @@ func start(p_seed: int, p_visual: bool = true) -> void:
 	ai = AICommander.new()
 	ai.setup(self, AI_TEAM)
 	ai.initialize()
+	_update_visibility(0.0, true)
+
+func _build_fog_overlay() -> void:
+	if not visual_enabled:
+		return
+	fog_overlay = FogOverlayScript.new()
+	fog_overlay.name = "FogOfWar"
+	add_child(fog_overlay)
+	fog_overlay.call("setup", self)
+	fog_overlay.call("update_grid", visible_cells, explored_cells)
 
 func _build_terrain() -> void:
 	var ground := MeshInstance3D.new()
@@ -190,6 +222,109 @@ func _build_terrain() -> void:
 		crown.mesh = crown_mesh
 		crown.position = Vector3(w.x, 2.7, w.z)
 		terrain_root.add_child(crown)
+		_tree_entries.append({"cell": cell, "nodes": [trunk, crown]})
+
+func _update_visibility(dt: float, force: bool = false) -> void:
+	if not force:
+		_visibility_timer += dt
+		if _visibility_timer < VISIBILITY_INTERVAL:
+			return
+		_visibility_timer = 0.0
+	var fresh: PackedByteArray = PackedByteArray()
+	fresh.resize(MapData.N)
+	fresh.fill(0)
+	var seers: Array[Dictionary] = []
+	for building_entry in buildings:
+		var building: Building = building_entry
+		if building.alive and building.team == AI_TEAM:
+			seers.append({"pos": building.get_horizontal_position(), "radius": BUILDING_VISION})
+	for unit_entry in units:
+		var unit: Unit = unit_entry
+		if unit.alive and unit.team == AI_TEAM:
+			seers.append({"pos": unit.get_horizontal_position(), "radius": float(unit.vision) + UNIT_VISION_BONUS})
+	var half_cells: float = float(MapData.SIZE - 1) * 0.5
+	for index in range(MapData.N):
+		var wx: float = (float(index % MapData.SIZE) - half_cells) * MapData.CELL
+		var wz: float = (float(index) / float(MapData.SIZE) - half_cells) * MapData.CELL
+		for seer in seers:
+			var pos: Vector3 = seer["pos"]
+			var dx: float = wx - pos.x
+			var dz: float = wz - pos.z
+			var radius: float = float(seer["radius"])
+			if dx * dx + dz * dz <= radius * radius:
+				fresh[index] = 1
+				break
+	var changed: bool = force
+	if not changed:
+		for index in range(MapData.N):
+			if fresh[index] != visible_cells[index] or (fresh[index] != 0 and explored_cells[index] == 0):
+				changed = true
+				break
+	if not changed:
+		return
+	visible_cells = fresh
+	for index in range(MapData.N):
+		if visible_cells[index] != 0:
+			explored_cells[index] = 1
+	visibility_revision += 1
+	_apply_visibility()
+	if fog_overlay != null:
+		fog_overlay.call("update_grid", visible_cells, explored_cells)
+
+func _apply_visibility() -> void:
+	for unit_entry in units:
+		var unit: Unit = unit_entry
+		if is_instance_valid(unit) and unit.alive:
+			unit.visible = is_entity_visible(unit)
+	for building_entry in buildings:
+		var building: Building = building_entry
+		if is_instance_valid(building) and building.alive:
+			building.visible = is_entity_visible(building)
+	for node in resource_nodes:
+		if is_instance_valid(node) and node.alive:
+			node.visible = is_cell_explored(node.cell)
+	for point in special_points:
+		if is_instance_valid(point) and point.alive:
+			point.visible = is_cell_explored(point.cell)
+	for entry in _tree_entries:
+		var cell: Vector2i = entry["cell"]
+		var show_tree: bool = is_cell_explored(cell)
+		for tree_node in entry["nodes"]:
+			if is_instance_valid(tree_node):
+				tree_node.visible = show_tree
+
+func is_cell_visible(cell: Vector2i) -> bool:
+	if not map_data.in_bounds(cell):
+		return false
+	return visible_cells[map_data.idx(cell)] != 0
+
+func is_cell_explored(cell: Vector2i) -> bool:
+	if not map_data.in_bounds(cell):
+		return false
+	return explored_cells[map_data.idx(cell)] != 0
+
+func is_entity_visible(entity: Object) -> bool:
+	if entity == null or not is_instance_valid(entity):
+		return false
+	if entity is Unit:
+		var unit: Unit = entity as Unit
+		if not unit.alive:
+			return false
+		if unit.team == AI_TEAM:
+			return true
+		return is_cell_visible(map_data.world_to_cell(unit.get_horizontal_position()))
+	if entity is Building:
+		var building: Building = entity as Building
+		if not building.alive:
+			return false
+		if building.team == AI_TEAM:
+			return true
+		return is_cell_visible(map_data.world_to_cell(building.get_horizontal_position()))
+	if entity is ResourceNode:
+		return is_cell_explored((entity as ResourceNode).cell)
+	if entity is SpecialPoint:
+		return is_cell_explored((entity as SpecialPoint).cell)
+	return false
 
 func _spawn_resource_nodes() -> void:
 	for ci in range(map_data.clusters.size()):
@@ -1088,7 +1223,6 @@ func step_sim(dt: float) -> void:
 	_step_count += 1
 	_update_economy(dt)
 	_update_specials(dt)
-	_update_unit_blockers()
 	for b in buildings.duplicate():
 		if b.alive:
 			b._process_step(dt)
@@ -1101,6 +1235,7 @@ func step_sim(dt: float) -> void:
 	_update_waves()
 	if ai != null:
 		ai.tick(dt)
+	_update_visibility(dt)
 	_cleanup_dead()
 	_check_game_over()
 

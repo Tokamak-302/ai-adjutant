@@ -25,10 +25,19 @@ var atk_interval: float = 1.2
 var visual: Node3D = null
 var status_light: MeshInstance3D = null
 var build_ring: MeshInstance3D = null
+var warp_root: Node3D = null
+var warp_column: MeshInstance3D = null
 var hq_cell: Vector2i = Vector2i.ZERO
 
 const BUILD_START_HP_RATIO := 0.10
 const BUILD_VISUAL_SCALE := 0.9
+const WARP_DISK_SHADER := preload("res://shaders/warp_disk.gdshader")
+const WARP_COLUMN_SHADER := preload("res://shaders/warp_column.gdshader")
+var _warp_disk_mat: ShaderMaterial = null
+var _warp_column_mat: ShaderMaterial = null
+var _warp_materials: Array[StandardMaterial3D] = []
+var _warp_orbit_rings: Array[MeshInstance3D] = []
+var _warp_column_height: float = 0.0
 
 func setup(p_game: Node, p_team: int, kind: String, p_top_left: Vector2i, p_barracks_type: String = "") -> void:
 	game = p_game
@@ -181,28 +190,17 @@ func _build_visual() -> void:
 	visual.add_child(status_light)
 	_update_status_light()
 	if constructing:
-		visual.scale = Vector3(0.72, 0.55, 0.72) * BUILD_VISUAL_SCALE
-		build_ring = MeshInstance3D.new()
-		build_ring.name = "BuildRing"
-		var torus := TorusMesh.new()
+		# Warp-in: the structure materializes from a bright energy column while
+		# three rings orbit and a rune disk spins on the ground.
+		visual.scale = Vector3(0.18, 0.06, 0.18) * BUILD_VISUAL_SCALE
 		var ring_radius: float = 4.7
 		if building_kind == "barracks":
 			ring_radius = 4.2
 		elif building_kind == "tower":
 			ring_radius = 2.2
-		torus.inner_radius = ring_radius * 0.86
-		torus.outer_radius = ring_radius
-		torus.rings = 24
-		torus.ring_segments = 8
-		build_ring.mesh = torus
-		build_ring.position = Vector3(0.0, 0.18, 0.0)
-		var ring_mat := StandardMaterial3D.new()
-		ring_mat.albedo_color = Color(1.0, 0.58, 0.18)
-		ring_mat.emission_enabled = true
-		ring_mat.emission = Color(1.0, 0.42, 0.08) * 1.7
-		ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		build_ring.material_override = ring_mat
-		visual.add_child(build_ring)
+		_create_warp_effect(col, ring_radius, light_height)
+		_collect_warp_materials()
+		_set_warp_alpha(0.10)
 
 func _add_box(size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
 	var m := MeshInstance3D.new()
@@ -236,6 +234,156 @@ func _add_sphere(radius: float, pos: Vector3, mat: Material) -> MeshInstance3D:
 	m.material_override = mat
 	visual.add_child(m)
 	return m
+
+func _create_warp_effect(col: Color, ring_radius: float, light_height: float) -> void:
+	warp_root = Node3D.new()
+	warp_root.name = "WarpIn"
+	add_child(warp_root)
+	_warp_column_height = light_height + 2.2
+	var tint: Color = Color(0.24, 0.76, 1.0).lerp(col.lightened(0.3), 0.35)
+
+	# Rune disk projected on the ground.
+	_warp_disk_mat = ShaderMaterial.new()
+	_warp_disk_mat.shader = WARP_DISK_SHADER
+	_warp_disk_mat.set_shader_parameter("tint", tint)
+	_warp_disk_mat.set_shader_parameter("progress", 0.0)
+	var disk := MeshInstance3D.new()
+	disk.name = "WarpDisk"
+	var disk_mesh := PlaneMesh.new()
+	disk_mesh.size = Vector2(ring_radius * 3.3, ring_radius * 3.3)
+	disk.mesh = disk_mesh
+	disk.position = Vector3(0.0, 0.17, 0.0)
+	disk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	disk.material_override = _warp_disk_mat
+	warp_root.add_child(disk)
+
+	# Vertical warp column; it collapses as the building finishes materializing.
+	_warp_column_mat = ShaderMaterial.new()
+	_warp_column_mat.shader = WARP_COLUMN_SHADER
+	_warp_column_mat.set_shader_parameter("tint", tint)
+	_warp_column_mat.set_shader_parameter("progress", 0.0)
+	var column_mesh := CylinderMesh.new()
+	column_mesh.top_radius = ring_radius * 0.74
+	column_mesh.bottom_radius = ring_radius * 0.94
+	column_mesh.height = _warp_column_height
+	column_mesh.radial_segments = 24
+	column_mesh.rings = 4
+	column_mesh.cap_top = false
+	column_mesh.cap_bottom = false
+	warp_column = MeshInstance3D.new()
+	warp_column.name = "WarpColumn"
+	warp_column.mesh = column_mesh
+	warp_column.position = Vector3(0.0, _warp_column_height * 0.5 + 0.12, 0.0)
+	warp_column.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	warp_column.material_override = _warp_column_mat
+	warp_root.add_child(warp_column)
+
+	# Wide rotating ring plus two smaller orbital halos.
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.albedo_color = tint
+	ring_mat.emission_enabled = true
+	ring_mat.emission = tint * 2.2
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var ring_torus := TorusMesh.new()
+	ring_torus.inner_radius = ring_radius * 0.86
+	ring_torus.outer_radius = ring_radius
+	ring_torus.rings = 28
+	ring_torus.ring_segments = 8
+	build_ring = MeshInstance3D.new()
+	build_ring.name = "WarpRing"
+	build_ring.mesh = ring_torus
+	build_ring.position = Vector3(0.0, 0.23, 0.0)
+	build_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	build_ring.material_override = ring_mat
+	warp_root.add_child(build_ring)
+	_warp_orbit_rings.clear()
+	for i in range(2):
+		var orbit_torus := TorusMesh.new()
+		var orbit_radius: float = ring_radius * (0.58 - float(i) * 0.16)
+		orbit_torus.inner_radius = orbit_radius * 0.93
+		orbit_torus.outer_radius = orbit_radius
+		orbit_torus.rings = 22
+		orbit_torus.ring_segments = 6
+		var orbit := MeshInstance3D.new()
+		orbit.name = "WarpOrbit%d" % i
+		orbit.mesh = orbit_torus
+		orbit.position = Vector3(0.0, 1.1 + float(i) * 1.35, 0.0)
+		orbit.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		orbit.material_override = ring_mat
+		warp_root.add_child(orbit)
+		_warp_orbit_rings.append(orbit)
+
+func _collect_warp_materials() -> void:
+	_warp_materials.clear()
+	if visual == null:
+		return
+	var seen: Dictionary = {}
+	_collect_warp_materials_recursive(visual, seen)
+
+func _collect_warp_materials_recursive(node: Node, seen: Dictionary) -> void:
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mat: Material = (child as MeshInstance3D).material_override
+			if mat is StandardMaterial3D:
+				var standard: StandardMaterial3D = mat as StandardMaterial3D
+				var material_id: int = standard.get_instance_id()
+				if not seen.has(material_id):
+					seen[material_id] = true
+					standard.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					_warp_materials.append(standard)
+		_collect_warp_materials_recursive(child, seen)
+
+func _set_warp_alpha(alpha: float) -> void:
+	for mat in _warp_materials:
+		if not is_instance_valid(mat):
+			continue
+		var color: Color = mat.albedo_color
+		color.a = alpha
+		mat.albedo_color = color
+
+func _restore_warp_materials() -> void:
+	for mat in _warp_materials:
+		if not is_instance_valid(mat):
+			continue
+		var color: Color = mat.albedo_color
+		color.a = 1.0
+		mat.albedo_color = color
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	_warp_materials.clear()
+
+func _update_warp_effect(progress: float, dt: float) -> void:
+	if warp_root == null:
+		return
+	if _warp_disk_mat != null:
+		_warp_disk_mat.set_shader_parameter("progress", progress)
+	if _warp_column_mat != null:
+		_warp_column_mat.set_shader_parameter("progress", progress)
+	if warp_column != null:
+		var height_scale: float = lerpf(0.16, 1.0, smoothstep(0.0, 1.0, progress))
+		warp_column.scale = Vector3(1.0, height_scale, 1.0)
+		warp_column.position.y = _warp_column_height * 0.5 * height_scale + 0.12
+	if build_ring != null:
+		build_ring.rotation.y += dt * (2.2 + progress * 2.5)
+	for i in range(_warp_orbit_rings.size()):
+		var orbit: MeshInstance3D = _warp_orbit_rings[i]
+		if is_instance_valid(orbit):
+			var direction: float = 1.0 if i == 0 else -1.0
+			orbit.rotation.y += dt * direction * (1.6 + 0.8 * float(i))
+			orbit.position.y = 1.1 + float(i) * 1.35 + sin(build_progress * 9.0 + float(i) * 2.0) * 0.25
+
+func _finish_warp_visual() -> void:
+	if visual != null:
+		visual.scale = Vector3.ONE * BUILD_VISUAL_SCALE
+	_restore_warp_materials()
+	_warp_disk_mat = null
+	_warp_column_mat = null
+	warp_column = null
+	_warp_orbit_rings.clear()
+	build_ring = null
+	if warp_root != null:
+		warp_root.queue_free()
+		warp_root = null
 
 func _update_status_light() -> void:
 	if status_light == null:
@@ -289,17 +437,15 @@ func _process_step(dt: float) -> void:
 		var build_hp_rate: float = max_hp * (1.0 - BUILD_START_HP_RATIO) / maxf(0.01, build_time)
 		hp = minf(max_hp, hp + build_hp_rate * dt)
 		if visual != null:
-			var s := 0.72 + 0.28 * build_progress
-			visual.scale = Vector3(s, 0.55 + 0.45 * build_progress, s) * BUILD_VISUAL_SCALE
-			if build_ring != null:
-				build_ring.rotation.y += dt * 2.2
+			var warp_t: float = smoothstep(0.0, 1.0, build_progress)
+			var s: float = lerpf(0.18, 1.0, warp_t)
+			var sy: float = lerpf(0.06, 1.0, warp_t)
+			visual.scale = Vector3(s, sy, s) * BUILD_VISUAL_SCALE
+			_set_warp_alpha(lerpf(0.10, 1.0, smoothstep(0.0, 0.86, build_progress)))
+			_update_warp_effect(build_progress, dt)
 		if build_progress >= 1.0:
 			constructing = false
-			if visual != null:
-				visual.scale = Vector3.ONE * BUILD_VISUAL_SCALE
-			if build_ring != null:
-				build_ring.queue_free()
-				build_ring = null
+			_finish_warp_visual()
 			_update_status_light()
 			game.on_building_complete(self)
 		return
@@ -354,11 +500,7 @@ func finish_now() -> void:
 	constructing = false
 	build_progress = 1.0
 	hp = max_hp
-	if visual != null:
-		visual.scale = Vector3.ONE * BUILD_VISUAL_SCALE
-	if build_ring != null:
-		build_ring.queue_free()
-		build_ring = null
+	_finish_warp_visual()
 	_update_status_light()
 
 func start_upgrade() -> bool:

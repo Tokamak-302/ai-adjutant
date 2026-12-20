@@ -88,6 +88,9 @@ func setup(p_game: Node, p_team: int, p_type: String, world_pos: Vector3, p_is_c
 	passive = false
 	if is_creep:
 		order_mode = "hold"
+		# Neutral camps guard more ground than the original 5m leash allowed.
+		aggro = maxf(aggro, 13.0)
+		leash_radius = maxf(aggro + 4.0, 14.0)
 
 func _desired_y(pos: Vector3) -> float:
 	var h: float = game.map_data.height_at_world(pos)
@@ -478,6 +481,36 @@ func _move_toward(goal: Vector3, dt: float, chasing: bool) -> void:
 			_face_point(goal_xz)
 		return
 
+	# Ground orders share a flow field with every other unit heading to the same
+	# cell. This keeps a group on one corridor instead of letting each unit
+	# weave around nearby allies with its own A* path.
+	if not chasing:
+		var m: MapData = game.map_data
+		var current_cell: Vector2i = m.world_to_cell(global_position)
+		var goal_cell: Vector2i = m.world_to_cell(goal_xz)
+		var unit_pos: Vector3 = get_horizontal_position()
+		if m.is_walkable(goal_cell) and current_cell == goal_cell:
+			var to_goal := Vector3(goal_xz.x - unit_pos.x, 0.0, goal_xz.z - unit_pos.z)
+			var goal_dist: float = to_goal.length()
+			if goal_dist > 0.05:
+				var step_goal := to_goal / goal_dist * minf(speed * dt, goal_dist)
+				global_position.x += step_goal.x
+				global_position.z += step_goal.z
+				_face_point(goal_xz)
+			return
+		var next_cell: Vector2i = m.flow_next_cell(current_cell, goal_cell)
+		if next_cell.x >= 0:
+			var wp: Vector3 = m.cell_to_world(next_cell, false)
+			var to_wp := Vector3(wp.x - unit_pos.x, 0.0, wp.z - unit_pos.z)
+			var wp_dist: float = to_wp.length()
+			if wp_dist > 0.01:
+				var step: Vector3 = to_wp / wp_dist * minf(speed * dt, wp_dist)
+				global_position.x += step.x
+				global_position.z += step.z
+				_face_point(wp)
+				return
+	# Fallback for targets that cannot be reached by the flow field (for example
+	# an enemy building's occupied cell) and for chasing moving targets.
 	if not has_path_goal or path_goal.distance_to(goal_xz) > 2.0 or repath_timer <= 0.0:
 		_repath(goal_xz)
 		if path.size() == 0:

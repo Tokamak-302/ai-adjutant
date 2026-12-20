@@ -10,9 +10,12 @@ const MAP_ROTATION := -PI * 0.25
 
 var game: Game = null
 var terrain_texture: ImageTexture = null
+var fog_texture: ImageTexture = null
 var camera_polygon: PackedVector2Array = PackedVector2Array()
 var map_rect: Rect2 = Rect2(0, 0, 100, 100)
 var _refresh_timer: float = 0.0
+var _fog_image: Image = null
+var _fog_revision: int = -1
 
 func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -22,16 +25,41 @@ func _ready() -> void:
 
 func bind_game(p_game: Game) -> void:
 	game = p_game
+	_fog_revision = -1
+	fog_texture = null
 	_bake_terrain()
+	_refresh_fog()
 	queue_redraw()
 
 func _process(delta: float) -> void:
 	if game == null:
 		return
+	if game.visibility_revision != _fog_revision:
+		_refresh_fog()
 	_refresh_timer -= delta
 	if _refresh_timer <= 0.0:
 		_refresh_timer = 0.15
 		queue_redraw()
+
+func _refresh_fog() -> void:
+	if game == null:
+		return
+	if _fog_image == null or _fog_image.get_width() != MapData.SIZE or _fog_image.get_height() != MapData.SIZE:
+		_fog_image = Image.create(MapData.SIZE, MapData.SIZE, false, Image.FORMAT_RGBA8)
+	for y in range(MapData.SIZE):
+		for x in range(MapData.SIZE):
+			var index: int = y * MapData.SIZE + x
+			var alpha: float = 0.95
+			if game.explored_cells[index] != 0:
+				alpha = 0.52
+			if game.visible_cells[index] != 0:
+				alpha = 0.0
+			_fog_image.set_pixel(x, y, Color(0.01, 0.015, 0.025, alpha))
+	if fog_texture == null:
+		fog_texture = ImageTexture.create_from_image(_fog_image)
+	else:
+		fog_texture.update(_fog_image)
+	_fog_revision = game.visibility_revision
 
 func _update_map_rect() -> void:
 	var side: float = maxf(10.0, minf(size.x, size.y) - 8.0)
@@ -108,7 +136,7 @@ func _draw() -> void:
 
 	# Resource nodes are gold pips; their ownership is visible in the 3D view.
 	for node in game.resource_nodes:
-		if not is_instance_valid(node):
+		if not is_instance_valid(node) or not game.is_entity_visible(node):
 			continue
 		var node_pos: Vector2 = world_to_screen(node.global_position)
 		draw_circle(node_pos, 2.5, Color(0.06, 0.05, 0.02, 0.85))
@@ -116,7 +144,7 @@ func _draw() -> void:
 
 	# Special points: diamond, colored by controlling team (gray when neutral).
 	for special in game.special_points:
-		if not is_instance_valid(special):
+		if not is_instance_valid(special) or not game.is_entity_visible(special):
 			continue
 		var special_pos: Vector2 = world_to_screen(special.global_position)
 		var owner_team: int = int(special.owner_team)
@@ -133,7 +161,7 @@ func _draw() -> void:
 
 	# Buildings: footprint-sized diamonds in team colors (following the rotated map).
 	for building in game.buildings:
-		if not is_instance_valid(building) or not building.alive:
+		if not is_instance_valid(building) or not building.alive or not game.is_entity_visible(building):
 			continue
 		var building_color: Color = GameData.team_color(building.team)
 		if building.constructing:
@@ -156,7 +184,7 @@ func _draw() -> void:
 
 	# Units: small dots. Allies blue, enemies red, neutral gray.
 	for unit in game.units:
-		if not is_instance_valid(unit) or not unit.alive:
+		if not is_instance_valid(unit) or not unit.alive or not game.is_entity_visible(unit):
 			continue
 		var unit_color: Color = GameData.team_color(unit.team)
 		if unit.is_creep:
@@ -167,6 +195,14 @@ func _draw() -> void:
 			dot_radius = 2.1
 		draw_circle(unit_pos, dot_radius + 1.0, Color(0.02, 0.03, 0.04, 0.75))
 		draw_circle(unit_pos, dot_radius, unit_color)
+
+	# Fog of war uses the same shared visibility grid as the 3D world.
+	if fog_texture != null:
+		var fog_center: Vector2 = map_rect.get_center()
+		var fog_side: float = map_rect.size.x / sqrt(2.0)
+		draw_set_transform(fog_center, MAP_ROTATION, Vector2.ONE)
+		draw_texture_rect(fog_texture, Rect2(Vector2(-fog_side, -fog_side) * 0.5, Vector2(fog_side, fog_side)), false)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# Ping rings.
 	if game.ai != null:

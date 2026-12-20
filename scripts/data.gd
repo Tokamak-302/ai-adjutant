@@ -46,7 +46,7 @@ const UNITS := {
 		"name": "城邦步兵", "short": "步兵", "role": "近战前排",
 		"hp": 294.0, "damage": 14.0, "interval": 1.2, "range": 1.2,
 		"cost": 90.0, "train_time": 14.0, "speed": 3.6,
-		"vision": 9.0, "aggro": 8.0, "radius": 1.05,
+		"vision": 9.0, "aggro": 12.0, "radius": 1.05,
 		"flying": false, "can_attack_air": false, "projectile": "", "splash": 0.0,
 	},
 	"ranged": {
@@ -67,7 +67,7 @@ const UNITS := {
 		"name": "狼骑斥候", "short": "狼骑", "role": "高速侦察与骚扰",
 		"hp": 238.0, "damage": 16.0, "interval": 1.3, "range": 1.2,
 		"cost": 70.0, "train_time": 12.0, "speed": 5.6,
-		"vision": 13.0, "aggro": 7.0, "radius": 1.0,
+		"vision": 13.0, "aggro": 10.0, "radius": 1.0,
 		"flying": false, "can_attack_air": false, "projectile": "", "splash": 0.0,
 	},
 	"support": {

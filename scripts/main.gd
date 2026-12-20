@@ -449,12 +449,12 @@ func _debug_select(mode: String) -> void:
 				picked.append(buildings[0])
 		"resource":
 			for entry in game.resource_nodes:
-				if is_instance_valid(entry) and entry.team == Game.AI_TEAM:
+				if is_instance_valid(entry) and entry.team == Game.AI_TEAM and game.is_entity_visible(entry):
 					picked.append(entry)
 					break
 		"special":
 			for entry in game.special_points:
-				if is_instance_valid(entry):
+				if is_instance_valid(entry) and game.is_entity_visible(entry):
 					picked.append(entry)
 					break
 		"neutral":
@@ -514,19 +514,19 @@ func _candidate_entities() -> Array:
 		return result
 	for entry in game.units:
 		var unit: Unit = entry
-		if is_instance_valid(unit) and unit.alive:
+		if is_instance_valid(unit) and unit.alive and game.is_entity_visible(unit):
 			result.append(unit)
 	for entry in game.buildings:
 		var building: Building = entry
-		if is_instance_valid(building) and building.alive:
+		if is_instance_valid(building) and building.alive and game.is_entity_visible(building):
 			result.append(building)
 	for entry in game.resource_nodes:
 		var node: ResourceNode = entry
-		if is_instance_valid(node) and node.alive:
+		if is_instance_valid(node) and node.alive and game.is_entity_visible(node):
 			result.append(node)
 	for entry in game.special_points:
 		var point: SpecialPoint = entry
-		if is_instance_valid(point) and point.alive:
+		if is_instance_valid(point) and point.alive and game.is_entity_visible(point):
 			result.append(point)
 	return result
 
@@ -577,6 +577,7 @@ func _process(delta: float) -> void:
 		_cancel_selection()
 	if hud != null and not hud.is_modal_open() and camera != null:
 		_process_camera_pan(delta)
+	_update_minimap_camera()
 	_update_range_rings()
 	if not _shot_ping_issued and _shot_ping_type != "" and game != null and game.sim_time >= 1.2:
 		_shot_ping_issued = true
@@ -639,6 +640,23 @@ func _world_ring_points(center: Vector3, radius: float) -> PackedVector2Array:
 			y = game.map_data.height_at_world(Vector3(x, 0.0, z)) + 0.14
 		pts.append(camera.unproject_position(Vector3(x, y, z)))
 	return pts
+
+func _update_minimap_camera() -> void:
+	if hud == null or hud.minimap == null:
+		return
+	if camera == null or game == null or _shot_menu or hud.is_modal_open():
+		hud.minimap.camera_polygon = PackedVector2Array()
+		return
+	var view_size: Vector2 = get_viewport().get_visible_rect().size
+	var corners: Array[Vector2] = [Vector2.ZERO, Vector2(view_size.x, 0.0), view_size, Vector2(0.0, view_size.y)]
+	var polygon: PackedVector2Array = PackedVector2Array()
+	for corner in corners:
+		var ground: Vector3 = _screen_to_ground(corner)
+		if ground.x > 1.0e8:
+			hud.minimap.camera_polygon = PackedVector2Array()
+			return
+		polygon.append(hud.minimap.world_to_screen(ground))
+	hud.minimap.camera_polygon = polygon
 
 func _process_camera_pan(delta: float) -> void:
 	var input_dir: Vector2 = Vector2.ZERO

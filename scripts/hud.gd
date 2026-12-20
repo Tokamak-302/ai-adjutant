@@ -53,6 +53,12 @@ var _voice_probe_pending: bool = false
 var _voice_probe_path: String = ""
 var _voice_probe_start_ms: int = 0
 var _voice_probe_timer: float = 0.0
+var _voice_native_watch: bool = false
+var _voice_native_watch_time: float = 0.0
+var _voice_native_watch_text: String = ""
+var _voice_native_watch_mood: String = "neutral"
+var _voice_native_verified: bool = false
+var _voice_native_failed: bool = false
 
 var _pending_ping_type: String = ""
 var _notice_text: String = ""
@@ -1012,6 +1018,8 @@ func _intro_dialogue() -> void:
 func _process(delta: float) -> void:
 	if _voice_probe_pending:
 		_update_voice_probe(delta)
+	if _voice_native_watch:
+		_update_voice_watch(delta)
 	if game == null:
 		return
 	_top_timer -= delta
@@ -1441,7 +1449,10 @@ func _update_voice_button() -> void:
 		voice_button.disabled = false
 		voice_button.set_pressed_no_signal(_voice_enabled)
 		voice_button.text = "语音 开" if _voice_enabled else "语音 关"
-		voice_button.tooltip_text = "开/关 AI 语音播报（字幕始终显示）"
+		if _voice_native_failed and _voice_backend == "sapi":
+			voice_button.tooltip_text = "系统原生语音无响应，已切换 SAPI 备用语音。若仍无声，请检查 Windows 的语音与默认播放设备。"
+		else:
+			voice_button.tooltip_text = "开/关 AI 语音播报（字幕始终显示）"
 
 func _on_voice_toggled(pressed: bool) -> void:
 	_voice_enabled = pressed
@@ -1450,6 +1461,7 @@ func _on_voice_toggled(pressed: bool) -> void:
 	_update_voice_button()
 
 func _stop_voice() -> void:
+	_voice_native_watch = false
 	if _voice_backend == "sapi":
 		if _voice_process_id > 0 and OS.is_process_running(_voice_process_id):
 			OS.kill(_voice_process_id)
@@ -1475,6 +1487,36 @@ func _speak(text: String, mood: String = "neutral") -> void:
 			rate = 0.92
 	_utterance_id += 1
 	DisplayServer.tts_speak(text, _voice_id, 85, 1.0, rate, _utterance_id, true)
+	if not _voice_native_verified:
+		_voice_native_watch = true
+		_voice_native_watch_time = 0.75
+		_voice_native_watch_text = text
+		_voice_native_watch_mood = mood
+
+func _update_voice_watch(delta: float) -> void:
+	if not _voice_native_watch:
+		return
+	if DisplayServer.tts_is_speaking():
+		# The native backend really started speaking. Remember that and stop
+		# watching subsequent lines; a working TTS voice must not be interrupted
+		# by the fallback.
+		_voice_native_verified = true
+		_voice_native_watch = false
+		return
+	_voice_native_watch_time -= delta
+	if _voice_native_watch_time > 0.0:
+		return
+	# DisplayServer listed a voice and accepted tts_speak, but the engine never
+	# started. This is the failure seen with the OneCore backend on some Windows
+	# setups. Switch to the SAPI backup and replay the line that was lost.
+	_voice_native_watch = false
+	_voice_native_failed = true
+	_voice_backend = "sapi"
+	_voice_id = "sapi"
+	_voice_enabled = true
+	_update_voice_button()
+	show_notice("系统原生语音未响应，已切换 SAPI 备用语音。", C_GOLD, 4.0)
+	_speak_sapi(_voice_native_watch_text, _voice_native_watch_mood)
 
 func _speak_sapi(text: String, mood: String) -> void:
 	var sapi_rate: int = 0
@@ -1488,7 +1530,11 @@ func _speak_sapi(text: String, mood: String) -> void:
 		"sad":
 			sapi_rate = -1
 	var safe_text: String = text.replace("'", "''")
-	var script: String = "Add-Type -AssemblyName System.Speech\n$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\n$zh = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'zh-*' } | Select-Object -First 1\nif ($zh) { $s.SelectVoice($zh.VoiceInfo.Name) }\n$s.Rate = %d\n$s.Volume = 90\n$s.Speak('%s')\n" % [sapi_rate, safe_text]
+	# Use the desktop SAPI object directly. System.Speech's SelectVoice fails on
+	# machines where the desktop voice registry is unavailable, while SAPI.SpVoice
+	# is the same engine the voice probe lists. If Windows speech access is blocked
+	# this still fails, but that is a Windows policy/audio setting issue.
+	var script: String = "$ErrorActionPreference='Stop'\ntry {\n  $v = New-Object -ComObject SAPI.SpVoice\n  $zh = $null\n  foreach ($t in $v.GetVoices()) {\n    $d = $t.GetDescription()\n    if ($d -match 'Huihui|Chinese|中文|慧慧') { $zh = $t; break }\n  }\n  if ($zh -ne $null) { $v.Voice = $zh }\n  $v.Rate = %d\n  $v.Volume = 90\n  [void]$v.Speak('%s')\n} catch { exit 1 }\n" % [sapi_rate, safe_text]
 	var encoded: String = Marshalls.raw_to_base64(script.to_utf16_buffer())
 	_stop_voice()
 	_voice_process_id = OS.create_process("powershell.exe", PackedStringArray(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded]))

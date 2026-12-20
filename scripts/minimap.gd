@@ -175,7 +175,10 @@ func _draw() -> void:
 			var ping_status: String = String(ping.get("status", ""))
 			if ping_status != "pending" and ping_status != "accepted" and ping_status != "rejected":
 				continue
-			if ping_status == "rejected" and not bool(ping.get("marker_visible", true)):
+			# A beacon disappears when its world marker has been removed, not only when
+			# the command is cancelled. Pending markers are created with a ring, so a
+			# missing marker means the beacon is already gone and should not linger.
+			if not bool(ping.get("marker", false)):
 				continue
 			var ping_color: Color = Color(1.0, 1.0, 1.0, 0.95)
 			if ping_status == "accepted":
@@ -189,7 +192,7 @@ func _draw() -> void:
 	if camera_polygon.size() >= 3:
 		var closed: PackedVector2Array = PackedVector2Array(camera_polygon)
 		closed.append(camera_polygon[0])
-		draw_polyline(closed, Color(1.0, 0.98, 0.78, 0.9), 1.5, true)
+		draw_polyline(closed, Color(1.0, 1.0, 1.0, 0.95), 1.5, true)
 
 	var border: PackedVector2Array = PackedVector2Array(outer)
 	border.append(outer[0])

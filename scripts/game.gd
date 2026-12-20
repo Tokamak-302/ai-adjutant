@@ -7,8 +7,10 @@ const ENEMY_TEAM := 1
 const WAVE_BASE := 180.0
 const WAVE_INTERVAL := 120.0
 const BUILDING_GAP_CELLS := 1
+const SfxManagerScript := preload("res://scripts/sfx_manager.gd")
 
 var visual_enabled: bool = true
+var sfx_manager: Node = null
 var map_data: MapData
 var map_seed: int = 1
 var rng := RandomNumberGenerator.new()
@@ -110,6 +112,9 @@ func start(p_seed: int, p_visual: bool = true) -> void:
 	add_child(effects_root)
 
 	if visual_enabled:
+		sfx_manager = SfxManagerScript.new()
+		sfx_manager.name = "Sfx"
+		add_child(sfx_manager)
 		_build_terrain()
 	_spawn_resource_nodes()
 	_spawn_special_points()
@@ -371,7 +376,13 @@ func place_building(team: int, kind: String, top_left: Vector2i, barracks_type: 
 	b.setup(self, team, kind, top_left, barracks_type)
 	buildings_root.add_child(b)
 	buildings.append(b)
+	if not free:
+		play_sfx("build", -5.0)
 	return b
+
+func play_sfx(kind: String, volume_db: float = -4.0) -> void:
+	if sfx_manager != null and visual_enabled:
+		sfx_manager.play(kind, volume_db)
 
 func place_starting_building(team: int, kind: String, top_left: Vector2i, barracks_type: String) -> Building:
 	return place_building(team, kind, top_left, barracks_type, true)
@@ -611,6 +622,7 @@ func find_debuff_target(unit: Unit, radius: float) -> Unit:
 func unit_perform_attack(attacker: Unit, target: Entity) -> void:
 	if target == null or not target.alive:
 		return
+	play_sfx("attack_ranged" if attacker.projectile != "" else "attack_melee", -6.0)
 	var dmg := attacker.atk_damage * attacker.damage_factor()
 	dmg *= _special_damage_multiplier(attacker.team, attacker.get_horizontal_position())
 	if attacker.projectile != "":
@@ -756,6 +768,7 @@ func _spawn_impact_visual(pos: Vector3) -> void:
 func building_perform_attack(attacker: Building, target: Entity) -> void:
 	if target == null or not target.alive:
 		return
+	play_sfx("attack_ranged", -7.0)
 	var dmg := attacker.atk_damage
 	dmg *= _special_damage_multiplier(attacker.team, attacker.get_horizontal_position())
 	target.take_damage(dmg, attacker)
@@ -798,10 +811,12 @@ func on_entity_died(entity: Entity, source: Node = null) -> void:
 		battle_log.pop_front()
 	if visual_enabled:
 		_spawn_death_visual(entity)
+	play_sfx("death", -3.0)
 	if ai != null:
 		ai.on_entity_died(entity, source)
 
 func on_building_complete(building: Building) -> void:
+	play_sfx("build_done", -4.0)
 	if ai != null:
 		ai.on_building_complete(building)
 

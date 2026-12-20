@@ -89,7 +89,7 @@ const UNITS := {
 }
 
 const TOWER := {
-	"name": "防御塔", "hp": 650.0, "damage": 22.0, "interval": 1.2, "range": 9.0,
+	"name": "防御塔", "hp": 650.0, "damage": 22.0, "interval": 1.2, "range": 14.0,
 	"cost": 130.0, "build_time": 30.0, "radius": 1.7,
 }
 

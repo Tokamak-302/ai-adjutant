@@ -8,16 +8,26 @@
 | --- | --- | --- |
 | 地图生成与寻路 | `--headless --path . --script tests/test_map.gd` | 通过：8 个种子下地形、高台/坡道、资源点、特殊点、基地布局与基地间 A* 可达性检查均通过 |
 | 寻路与模拟性能 | `--headless --path . --script tests/test_perf.gd` | 200 次寻路平均 1.05 ms/次；22 单位模拟 5.81 ms/步；AI 基础模拟 0.36 ms/步。地形高地/遮挡更多、并加入单位碰撞阻挡后，寻路与单位模拟比上一版更慢 |
-| 战略 ping 接口 | `--headless --path . --script tests/test_pings.gd` | 通过：8 种指令的接受/拒绝、覆盖、取消、生产完成、侦察完成、扩张判定、宽松进攻判定与全员进攻均通过；17 项 PASS，`t=122.0`，`failures=0` |
+| 战略 ping 接口 | `--headless --path . --script tests/test_pings.gd` | 通过：8 种指令的接受/拒绝、覆盖、取消、生产完成、侦察完成、扩张判定、宽松进攻判定与全员进攻均通过；17 项 PASS，`t=118.8`，`failures=0` |
 | 编队与波次规则 | `--headless --path . --script tests/test_formation.gd` | 通过：预备队编队、兵力合并、增援、全员进攻、临时集结点、撤退全到达；防守只在基地内补塔且不调动、不取消任何部队，基地外防守被拒绝；40 项 PASS，`t=21.6`，`failures=0` |
 | 持续集结规则 | `--headless --path . --script tests/test_rally.gd` | 通过：非集结点部队也能接受进攻、持续集结不影响已出发编队、新兵优先去集结点、基地遇袭时预备队回防而进攻编队继续、危机解除后预备队返回、取消集结；17 项 PASS，`t=19.0`，`failures=0` |
 | 开始菜单、选择与光标 | `--headless --path . --script tests/test_ui.gd` | 通过：开始菜单等待玩家、开始按钮、帮助暂停/恢复、任意阵营单位/建筑点击与拖框、多选摘要、资源点/特殊点选择信息、ping 模式清除选择与再次点击取消、8 种光标形状互不相同且与实际指令对应；全部检查通过 |
 | 细节优化回归 | `--headless --path . --script tests/test_details.gd` | 通过：无侦察扩张 ping、1 分钟内裸双开、波次构成 ×1.5、重叠单位分离、远程/攻城射程 +50%、弹速与收入检查；种子 1/42/2026 的基地高台、单坡道出口、基地间直线受阻和更多高地检查也全部通过；`failures=0` |
-| 无压力经济 | `--headless --path . --script tests/test_economy.gd -- 3.75 7200 42` | 通过：收入 3.75/秒时，无压力下 60 人口在 586.0 秒达到（9:46），第二座总部在 264.0 秒放下，终局 3 总部、6 兵营、2 防御塔、资源 8481 |
+| 无压力经济 | `--headless --path . --script tests/test_economy.gd -- 3.75 7200 42` | 通过：收入 3.75/秒、并行施工与更高产能优先级下，60 人口在 500.7 秒达到，第二座总部在 240.9 秒放下；终局 3 总部、6 兵营、2 防御塔、资源 10810（达到人口上限后资源不再消耗） |
 | 修复回归 | `--headless --path . --script tests/test_fixes.gd` | 通过：6 兵种 HP 为原值 70%、小地图旋转映射、特效定时清理与游戏结束清理、远程单位在 9.5m 处索敌成功、弱兵力自动撤退/强兵力不撤退；`failures=0` |
+| 建筑与音效回归 | `--headless --path . --script tests/test_upgrades.gd` | 通过：防御塔射程 14.0 高于火铳手 10.5×1.3 且不超过迫击炮 18.0；施工建筑初始 10% 生命并随时间增长、被摧毁不退款、建筑半径缩小 10%；AI 可同时建造多座建筑，兵营目标随兵力增至 6；程序化施工/攻击/阵亡音效库存在；`failures=0` |
 | AI 对局回归 | `--headless --path . --script tests/test_ai.gd -- <步数> <种子>` | 用于长局回归；结果见下节 |
 
 说明：Godot 在部分 Windows 环境会打印 `Failed to read the root certificate store`，这是引擎读取系统证书存储的提示，不影响本项目运行。脚本退出码可能因此非 0，判断游戏结果以日志中的 `GAME OVER` / `end` 行和 `failures=0` / `PASS` 为准。
+
+## 建筑施工、音效与语音回退修复（2026-12-21）
+
+- `scripts/data.gd`：防御塔射程 `9.0 → 14.0`（火铳手 10.5 的约 1.33 倍，低于迫击炮组 18.0）。
+- `scripts/building.gd`：新建建筑初始生命为最大值的 10%，施工期间按 `(max_hp × 0.9) / build_time` 每秒增长（受到的伤害不会被增长抹去）；完工前被摧毁不返还资源；视觉和战斗半径缩放至 90%；新增橙色旋转施工环与缩放动画。
+- `scripts/ai_commander.gd`：移除“有工程在建就停止建造”和“战略 ping 期间停止建造”的限制；兵营目标数量从 `10/16/22/30 → 6/10/14/18` 提升到 3/4/5/6 座。`tests/test_upgrades.gd` 验证 AI 在开局 30 秒内可同时施工多座建筑；`test_ai.gd -- 1800 42` 在 180 秒时已有 4 兵营、2 塔、13 单位、资源 15，未出现余钱堆积。
+- `scripts/sfx_manager.gd` + `scripts/game.gd`：加入程序化合成的施工中、施工完成、近战/远程攻击、阵亡音效；窗口模式创建，无界面测试不创建音频节点。
+- 语音：Godot 原生 TTS 在本机执行 `tts_get_voices` 时报告 OneCore `get_AllVoices` 失败，且 `tts_speak` 后没有开始播放；现在 0.75 秒未检测到播报会自动切换到 COM SAPI 并重播，按钮提示会说明已切换。Com SAPI 在本自动化环境仍返回 `0x8004503A (SPERR_NOT_FOUND)`，无法在此环境确认实际出声；这通常与 Windows 默认输出设备、中文语音包或语音注册表/策略权限有关，排查方法见 README 的已知限制。
+- 本轮回归：`test_map`、`test_pings`（`t=118.8`）、`test_formation`（`t=21.6`）、`test_rally`（`t=19.0`）、`test_ui`、`test_details`、`test_fixes`、`test_upgrades` 全部通过；`test_economy.gd -- 3.75 7200 42` 在 500.7 秒达到 60 人口，第二座总部 240.9 秒放下。未重新跑完整的 12 种子平衡回归，旧 TTK 平衡数据仍是上一轮结果。
 
 ## TTK -30% 修复轮回归（2026-12-21）
 

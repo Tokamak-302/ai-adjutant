@@ -24,7 +24,11 @@ var atk_range: float = 0.0
 var atk_interval: float = 1.2
 var visual: Node3D = null
 var status_light: MeshInstance3D = null
+var build_ring: MeshInstance3D = null
 var hq_cell: Vector2i = Vector2i.ZERO
+
+const BUILD_START_HP_RATIO := 0.10
+const BUILD_VISUAL_SCALE := 0.9
 
 func setup(p_game: Node, p_team: int, kind: String, p_top_left: Vector2i, p_barracks_type: String = "") -> void:
 	game = p_game
@@ -62,7 +66,11 @@ func setup(p_game: Node, p_team: int, kind: String, p_top_left: Vector2i, p_barr
 			atk_damage = float(GameData.TOWER["damage"])
 			atk_range = float(GameData.TOWER["range"])
 			atk_interval = float(GameData.TOWER["interval"])
-	hp = max_hp
+	radius *= BUILD_VISUAL_SCALE
+	if constructing:
+		hp = max_hp * BUILD_START_HP_RATIO
+	else:
+		hp = max_hp
 	_build_visual()
 	game.map_data.set_footprint(kind, top_left, team + 1)
 
@@ -173,7 +181,28 @@ func _build_visual() -> void:
 	visual.add_child(status_light)
 	_update_status_light()
 	if constructing:
-		visual.scale = Vector3(0.7, 0.55, 0.7)
+		visual.scale = Vector3(0.72, 0.55, 0.72) * BUILD_VISUAL_SCALE
+		build_ring = MeshInstance3D.new()
+		build_ring.name = "BuildRing"
+		var torus := TorusMesh.new()
+		var ring_radius: float = 4.7
+		if building_kind == "barracks":
+			ring_radius = 4.2
+		elif building_kind == "tower":
+			ring_radius = 2.2
+		torus.inner_radius = ring_radius * 0.86
+		torus.outer_radius = ring_radius
+		torus.rings = 24
+		torus.ring_segments = 8
+		build_ring.mesh = torus
+		build_ring.position = Vector3(0.0, 0.18, 0.0)
+		var ring_mat := StandardMaterial3D.new()
+		ring_mat.albedo_color = Color(1.0, 0.58, 0.18)
+		ring_mat.emission_enabled = true
+		ring_mat.emission = Color(1.0, 0.42, 0.08) * 1.7
+		ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		build_ring.material_override = ring_mat
+		visual.add_child(build_ring)
 
 func _add_box(size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
 	var m := MeshInstance3D.new()
@@ -255,13 +284,22 @@ func _process_step(dt: float) -> void:
 		return
 	if constructing:
 		build_progress = minf(1.0, build_progress + dt / maxf(0.01, build_time))
+		# Construction is a real vulnerable state: hit points grow from 10% to 100%.
+		# Damage taken during construction is not undone by the growth.
+		var build_hp_rate: float = max_hp * (1.0 - BUILD_START_HP_RATIO) / maxf(0.01, build_time)
+		hp = minf(max_hp, hp + build_hp_rate * dt)
 		if visual != null:
-			var s := 0.7 + 0.3 * build_progress
-			visual.scale = Vector3(s, 0.55 + 0.45 * build_progress, s)
+			var s := 0.72 + 0.28 * build_progress
+			visual.scale = Vector3(s, 0.55 + 0.45 * build_progress, s) * BUILD_VISUAL_SCALE
+			if build_ring != null:
+				build_ring.rotation.y += dt * 2.2
 		if build_progress >= 1.0:
 			constructing = false
 			if visual != null:
-				visual.scale = Vector3.ONE
+				visual.scale = Vector3.ONE * BUILD_VISUAL_SCALE
+			if build_ring != null:
+				build_ring.queue_free()
+				build_ring = null
 			_update_status_light()
 			game.on_building_complete(self)
 		return
@@ -315,8 +353,12 @@ func _update_tower(dt: float) -> void:
 func finish_now() -> void:
 	constructing = false
 	build_progress = 1.0
+	hp = max_hp
 	if visual != null:
-		visual.scale = Vector3.ONE
+		visual.scale = Vector3.ONE * BUILD_VISUAL_SCALE
+	if build_ring != null:
+		build_ring.queue_free()
+		build_ring = null
 	_update_status_light()
 
 func start_upgrade() -> bool:

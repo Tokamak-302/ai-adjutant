@@ -582,13 +582,16 @@ func _tower_count() -> int:
 
 func _desired_barracks_count() -> int:
 	var desired: int = 2
-	if planned_army >= 10:
+	# Production capacity (barracks) is the first thing surplus income should buy.
+	# Lower thresholds than the first demo pass keep the AI from sitting on resources
+	# while its army is still growing.
+	if planned_army >= 6:
 		desired = 3
-	if planned_army >= 16:
+	if planned_army >= 10:
 		desired = 4
-	if planned_army >= 22:
+	if planned_army >= 14:
 		desired = 5
-	if planned_army >= 30:
+	if planned_army >= 18:
 		desired = 6
 	var prod: Dictionary = _accepted_ping("production")
 	if not prod.is_empty():
@@ -657,7 +660,10 @@ func _strategy_build() -> void:
 	reserve_for_build = 0.0
 	build_note = ""
 	var resources: float = float(game.team_resources.get(team, 0.0))
-	var constructing: bool = _own_construction_count() > 0
+	# Multiple buildings may be under construction at once. The old single-project
+	# gate made the AI wait for each barracks to finish before starting the next,
+	# which caused it to pile up resources whenever it also had a tactical ping or
+	# was under attack.
 
 	# Explicit "防守" ping: only add a defense tower near the marked point.
 	# It never changes troop orders, formation state or attack plans.
@@ -665,9 +671,6 @@ func _strategy_build() -> void:
 	if not defend_ping.is_empty():
 		var tower_cost: float = game.building_cost("tower")
 		reserve_for_build = tower_cost
-		if constructing:
-			build_note = "等待现有工程完工"
-			return
 		if resources >= tower_cost:
 			var tower_site: Vector2i = Vector2i(int(defend_ping.get("site_x", -1)), int(defend_ping.get("site_y", -1)))
 			if tower_site.x < 0:
@@ -687,9 +690,6 @@ func _strategy_build() -> void:
 	# Explicit "产能" ping: get the requested barracks started first.
 	var prod: Dictionary = _accepted_ping("production")
 	if not prod.is_empty():
-		if constructing:
-			build_note = "等待现有工程完工"
-			return
 		var barracks_cost: float = game.building_cost("barracks")
 		if resources >= barracks_cost:
 			var bt: String = String(prod["barracks_type"])
@@ -711,9 +711,6 @@ func _strategy_build() -> void:
 	# Explicit "扩张" ping.
 	var expand: Dictionary = _accepted_ping("expand")
 	if not expand.is_empty():
-		if constructing:
-			build_note = "等待现有工程完工"
-			return
 		var hq_cost: float = game.building_cost("hq")
 		if resources >= hq_cost:
 			var ci: int = int(expand.get("cluster_index", -1))
@@ -730,14 +727,11 @@ func _strategy_build() -> void:
 		build_note = "按指令攒钱扩张"
 		return
 
-	# Long-term construction is paused while the base is under attack or a tactical ping is live,
-	# so resources go to units instead.
-	var tactical: bool = _has_tactical_ping()
-	if base_threat or tactical or constructing:
-		if base_threat:
-			build_note = "基地遇袭，优先出兵"
-		elif constructing:
-			build_note = "工程进行中"
+	# Only an attack on the base itself pauses normal construction. Attack/all-in/rally
+	# pings can last for minutes; pausing production expansion for them starved the AI
+	# of barracks and left it floating resources.
+	if base_threat:
+		build_note = "基地遇袭，优先出兵"
 		return
 
 	# A small army first; towers grow with the army so early income goes to units.

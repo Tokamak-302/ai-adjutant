@@ -12,6 +12,7 @@ const OBSTACLE := 3
 
 const S_ALLY := Vector2i(6, 33)
 const S_ENEMY := Vector2i(33, 6)
+const BASE_PLATEAU_RADIUS := 7
 
 const CLUSTER_CENTERS: Array[Vector2i] = [
 	Vector2i(12, 27),
@@ -38,6 +39,13 @@ var clusters: Array = []
 var special_defs: Array = []
 var ramp_cells: Array[Vector2i] = []
 var high_cells: Array[Vector2i] = []
+# Cells occupied by units during the current simulation step. Paths avoid them
+# where possible and fall back to unit-free terrain paths when crowded.
+var unit_blockers: Dictionary = {}
+var ally_ramp_cell: Vector2i = Vector2i(-1, -1)
+var enemy_ramp_cell: Vector2i = Vector2i(-1, -1)
+var ally_exit_cell: Vector2i = Vector2i(-1, -1)
+var enemy_exit_cell: Vector2i = Vector2i(-1, -1)
 
 # Precomputed terrain-only neighbour links. Building occupancy is checked live in
 # find_path, so these links stay valid when buildings are placed or destroyed.
@@ -61,10 +69,17 @@ func setup(map_seed: int) -> void:
 	special_defs.clear()
 	ramp_cells.clear()
 	high_cells.clear()
+	unit_blockers.clear()
+	ally_ramp_cell = Vector2i(-1, -1)
+	enemy_ramp_cell = Vector2i(-1, -1)
+	ally_exit_cell = Vector2i(-1, -1)
+	enemy_exit_cell = Vector2i(-1, -1)
 
 	_build_reservations()
+	_place_base_plateaus()
 	_place_plateaus()
 	_place_obstacles()
+	_place_center_cover()
 	_register_points()
 	_ensure_connectivity()
 	_rebuild_terrain_lists()
@@ -120,11 +135,15 @@ func can_step(a: Vector2i, b: Vector2i) -> bool:
 
 func can_place(kind: String, top_left: Vector2i) -> bool:
 	var footprint: Array = GameData.FOOTPRINTS[kind]
+	var base_height: float = cell_height(top_left)
 	for off in footprint:
 		var c: Vector2i = top_left + off
 		if not in_bounds(c):
 			return false
-		if cells[idx(c)] != GROUND:
+		var terrain: int = cells[idx(c)]
+		if terrain != GROUND and terrain != HIGH:
+			return false
+		if absf(cell_height(c) - base_height) > 0.01:
 			return false
 		if occupied[idx(c)] != 0:
 			return false
@@ -148,7 +167,7 @@ func footprint_center(kind: String, top_left: Vector2i) -> Vector3:
 	if kind == "tower":
 		return cell_to_world(top_left)
 	var c := Vector2(top_left.x + 0.5, top_left.y + 0.5)
-	return Vector3((c.x - 19.5) * CELL, 0.0, (c.y - 19.5) * CELL)
+	return Vector3((c.x - 19.5) * CELL, cell_height(top_left), (c.y - 19.5) * CELL)
 
 func world_to_cell(pos: Vector3) -> Vector2i:
 	var cx := clampi(int(round(pos.x / CELL + 19.5)), 0, SIZE - 1)
@@ -187,7 +206,17 @@ func _nearest_walkable(cell: Vector2i, ignore_occupied: bool = false) -> Vector2
 func nearest_walkable(cell: Vector2i, ignore_occupied: bool = false) -> Vector2i:
 	return _nearest_walkable(cell, ignore_occupied)
 
-func find_path(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false) -> Array[Vector2i]:
+func find_path(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false, avoid_units: bool = true) -> Array[Vector2i]:
+	# Units are only soft blockers: when the crowd makes a cell-unaware path
+	# impossible, fall back to the terrain-only route and let local avoidance
+	# slip the unit through over a few frames.
+	if not flying and avoid_units and not unit_blockers.is_empty():
+		var crowded := _find_path_core(start_cell, goal_cell, false, true)
+		if not crowded.is_empty():
+			return crowded
+	return _find_path_core(start_cell, goal_cell, flying, false)
+
+func _find_path_core(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false, avoid_units: bool = false) -> Array[Vector2i]:
 	var out: Array[Vector2i] = []
 	var start := _nearest_walkable(start_cell)
 	var goal := _nearest_walkable(goal_cell)
@@ -234,8 +263,12 @@ func find_path(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false) 
 				var ni: int = _nbr_idx[link_base + k]
 				if occupied[ni] != 0 or closed[ni] != 0:
 					continue
+				if avoid_units and _unit_blocks_cell(ni, s_idx, g_idx):
+					continue
 				var mid: int = _nbr_mid1[link_base + k]
 				if mid >= 0 and (occupied[mid] != 0 or occupied[_nbr_mid2[link_base + k]] != 0):
+					continue
+				if avoid_units and mid >= 0 and (_unit_blocks_cell(mid, s_idx, g_idx) or _unit_blocks_cell(_nbr_mid2[link_base + k], s_idx, g_idx)):
 					continue
 				var tentative_link: float = cur_g + _nbr_cost[link_base + k]
 				if tentative_link < g_score[ni]:
@@ -252,6 +285,13 @@ func find_path(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false) 
 				var ni := idx(n)
 				if closed[ni] != 0:
 					continue
+				if avoid_units and _unit_blocks_cell(ni, s_idx, g_idx):
+					continue
+				if avoid_units and d.x != 0 and d.y != 0:
+					var m1 := Vector2i(n.x, cur.y)
+					var m2 := Vector2i(cur.x, n.y)
+					if _unit_blocks_cell(idx(m1), s_idx, g_idx) or _unit_blocks_cell(idx(m2), s_idx, g_idx):
+						continue
 				var step_cost := 1.41421356 if (d.x != 0 and d.y != 0) else 1.0
 				var tentative := cur_g + step_cost
 				if tentative < g_score[ni]:
@@ -294,6 +334,11 @@ func path_length(path: Array[Vector2i]) -> float:
 
 func path_distance(start_cell: Vector2i, goal_cell: Vector2i) -> float:
 	return path_length(find_path(start_cell, goal_cell))
+
+func _unit_blocks_cell(cell_idx: int, s_idx: int, g_idx: int) -> bool:
+	if cell_idx == s_idx or cell_idx == g_idx:
+		return false
+	return unit_blockers.has(cell_idx)
 
 func _h(a: Vector2i, b: Vector2i) -> float:
 	var dx := absi(a.x - b.x)
@@ -433,13 +478,44 @@ func _is_terrain_reserved(c: Vector2i) -> bool:
 			return true
 	return false
 
+func _place_base_plateaus() -> void:
+	# Each corner base sits on its own raised plateau with exactly one ramp.
+	# The ramps face north/south rather than toward the opposite base, so the
+	# straight line between the two bases always crosses a cliff.
+	for base_var in [S_ALLY, S_ENEMY]:
+		var base: Vector2i = base_var
+		for y in range(base.y - BASE_PLATEAU_RADIUS, base.y + BASE_PLATEAU_RADIUS + 1):
+			for x in range(base.x - BASE_PLATEAU_RADIUS, base.x + BASE_PLATEAU_RADIUS + 1):
+				var c := Vector2i(x, y)
+				if not in_bounds(c):
+					continue
+				if (c - base).length_squared() <= BASE_PLATEAU_RADIUS * BASE_PLATEAU_RADIUS:
+					cells[idx(c)] = HIGH
+		var dir: Vector2i = Vector2i(0, -1) if base == S_ALLY else Vector2i(0, 1)
+		var ramp: Vector2i = base + dir * BASE_PLATEAU_RADIUS
+		var exit: Vector2i = ramp + dir
+		if in_bounds(ramp) and cells[idx(ramp)] == HIGH:
+			cells[idx(ramp)] = RAMP
+		if base == S_ALLY:
+			ally_ramp_cell = ramp
+			ally_exit_cell = exit
+		else:
+			enemy_ramp_cell = ramp
+			enemy_exit_cell = exit
+
+func _is_base_plateau_cell(c: Vector2i) -> bool:
+	for base in [S_ALLY, S_ENEMY]:
+		if (c - base).length_squared() <= BASE_PLATEAU_RADIUS * BASE_PLATEAU_RADIUS:
+			return true
+	return false
+
 func _place_plateaus() -> void:
 	var placed := 0
 	var attempts := 0
-	while placed < 3 and attempts < 250:
+	while placed < 6 and attempts < 300:
 		attempts += 1
-		var w := rng.randi_range(4, 6)
-		var h := rng.randi_range(3, 5)
+		var w := rng.randi_range(4, 7)
+		var h := rng.randi_range(3, 6)
 		var x := rng.randi_range(2, SIZE - 2 - w)
 		var y := rng.randi_range(2, SIZE - 2 - h)
 		var ok := true
@@ -496,7 +572,7 @@ func _place_obstacles() -> void:
 	var noise := FastNoiseLite.new()
 	noise.seed = seed_value
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.frequency = 0.105
+	noise.frequency = 0.088
 	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
 	noise.fractal_octaves = 2
 	for y in range(SIZE):
@@ -512,8 +588,22 @@ func _place_obstacles() -> void:
 			if cells[i] != GROUND:
 				continue
 			var n := noise.get_noise_2d(float(x), float(y))
-			if n > 0.26:
+			if n > 0.19:
 				cells[i] = OBSTACLE
+
+func _place_center_cover() -> void:
+	# A stand of dense terrain in the middle of the map blocks the direct
+	# base-to-base sightline and forces armies to route around it.
+	var center := Vector2i(SIZE / 2, SIZE / 2)
+	for y in range(center.y - 3, center.y + 4):
+		for x in range(center.x - 3, center.x + 4):
+			var c := Vector2i(x, y)
+			if not in_bounds(c) or _is_terrain_reserved(c):
+				continue
+			var dx := absi(x - center.x)
+			var dy := absi(y - center.y)
+			if dx + dy <= 3 and cells[idx(c)] == GROUND:
+				cells[idx(c)] = OBSTACLE
 
 func _register_points() -> void:
 	# Starting corner clusters.
@@ -561,7 +651,12 @@ func _register_no_build() -> void:
 					no_build[idx(c)] = 1
 
 func _ensure_connectivity() -> void:
+	var root := S_ALLY
+	if in_bounds(ally_exit_cell) and is_walkable(ally_exit_cell, true):
+		root = ally_exit_cell
 	var targets: Array[Vector2i] = [S_ENEMY]
+	if in_bounds(enemy_exit_cell):
+		targets.append(enemy_exit_cell)
 	targets.append_array(CLUSTER_CENTERS)
 	targets.append_array(SPECIAL_CENTERS)
 	for cc in CLUSTER_CENTERS:
@@ -579,18 +674,20 @@ func _ensure_connectivity() -> void:
 			continue
 		if _reachable(S_ALLY, target):
 			continue
-		_carve_l_path(S_ALLY, target)
+		_carve_l_path(root, target)
 	# High ground must be connected through its ramps.
 	for hc in high_cells:
 		if not in_bounds(hc):
 			continue
 		if _reachable(S_ALLY, hc):
 			continue
-		_carve_l_path(S_ALLY, hc)
+		_carve_l_path(root, hc)
 	# Final guarantee for all start points.
 	for target in [S_ENEMY] + CLUSTER_CENTERS + SPECIAL_CENTERS:
 		if not _reachable(S_ALLY, target):
-			_carve_l_path(S_ALLY, target)
+			_carve_l_path(root, target)
+	if in_bounds(enemy_exit_cell) and not _reachable(S_ALLY, enemy_exit_cell):
+		_carve_l_path(root, enemy_exit_cell)
 
 func _reachable(start: Vector2i, goal: Vector2i) -> bool:
 	if start == goal:
@@ -640,7 +737,7 @@ func _carve_l_path(a: Vector2i, b: Vector2i) -> void:
 		for x in range(a.x, b.x + step_x, step_x):
 			points.append(Vector2i(x, b.y))
 	for p in points:
-		if not in_bounds(p):
+		if not in_bounds(p) or _is_base_plateau_cell(p):
 			continue
 		var i := idx(p)
 		if cells[i] == HIGH or cells[i] == RAMP or cells[i] == OBSTACLE:

@@ -425,6 +425,8 @@ func _debug_select(mode: String) -> void:
 	var units: Array = []
 	var buildings: Array = []
 	for entry in _candidate_entities():
+		if entry is ResourceNode or entry is SpecialPoint:
+			continue
 		if entry.team != Game.AI_TEAM:
 			continue
 		if entry is Unit:
@@ -445,8 +447,42 @@ func _debug_select(mode: String) -> void:
 				picked.append(units[i])
 			if not buildings.is_empty():
 				picked.append(buildings[0])
+		"resource":
+			for entry in game.resource_nodes:
+				if is_instance_valid(entry) and entry.team == Game.AI_TEAM:
+					picked.append(entry)
+					break
+		"special":
+			for entry in game.special_points:
+				if is_instance_valid(entry):
+					picked.append(entry)
+					break
+		"neutral":
+			for entry in _candidate_entities():
+				if entry is Unit and entry.team == 2:
+					picked.append(entry)
+					break
+			if picked.is_empty():
+				for entry in game.special_points:
+					if is_instance_valid(entry):
+						picked.append(entry)
+						break
+		"enemy":
+			for entry in _candidate_entities():
+				if entry is Unit and entry.team == 1:
+					picked.append(entry)
+					break
+			if picked.is_empty():
+				for entry in _candidate_entities():
+					if entry is Building and entry.team == 1:
+						picked.append(entry)
+						break
 	if hud != null:
 		hud.set_selection(picked)
+	if not picked.is_empty():
+		var focus: Vector3 = picked[0].get_horizontal_position()
+		camera_target = Vector3(clampf(focus.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(focus.z, -CAMERA_BOUND, CAMERA_BOUND))
+		_apply_camera_transform()
 
 func _finish_selection(additive: bool) -> void:
 	if not _selecting:
@@ -460,7 +496,7 @@ func _finish_selection(additive: bool) -> void:
 		var rect: Rect2 = Rect2(_select_start, _select_end - _select_start).abs()
 		picked = _entities_in_screen_rect(rect)
 	else:
-		var entity: Entity = _pick_entity_at(_select_end)
+		var entity: Node3D = _pick_entity_at(_select_end)
 		if entity != null:
 			picked.append(entity)
 	if additive:
@@ -484,25 +520,33 @@ func _candidate_entities() -> Array:
 		var building: Building = entry
 		if is_instance_valid(building) and building.alive:
 			result.append(building)
+	for entry in game.resource_nodes:
+		var node: ResourceNode = entry
+		if is_instance_valid(node) and node.alive:
+			result.append(node)
+	for entry in game.special_points:
+		var point: SpecialPoint = entry
+		if is_instance_valid(point) and point.alive:
+			result.append(point)
 	return result
 
-func _entity_screen_position(entity: Entity) -> Vector2:
+func _entity_screen_position(entity: Node3D) -> Vector2:
 	return camera.unproject_position(entity.get_aim_position())
 
-func _entity_screen_radius(entity: Entity) -> float:
+func _entity_screen_radius(entity: Node3D) -> float:
 	if camera == null:
 		return 12.0
 	var viewport_height: float = get_viewport().get_visible_rect().size.y
 	var pixels_per_unit: float = viewport_height / maxf(camera.size, 0.01)
-	return maxf(10.0, entity.radius * pixels_per_unit)
+	return maxf(10.0, float(entity.get("radius")) * pixels_per_unit)
 
-func _pick_entity_at(screen_pos: Vector2) -> Entity:
+func _pick_entity_at(screen_pos: Vector2) -> Node3D:
 	if camera == null:
 		return null
-	var best: Entity = null
+	var best: Node3D = null
 	var best_score: float = INF
 	for entry in _candidate_entities():
-		var entity: Entity = entry
+		var entity: Node3D = entry
 		var distance: float = _entity_screen_position(entity).distance_to(screen_pos)
 		var radius: float = _entity_screen_radius(entity)
 		if distance <= radius + SELECT_SCREEN_PADDING:
@@ -517,7 +561,7 @@ func _entities_in_screen_rect(rect: Rect2) -> Array:
 	if camera == null:
 		return result
 	for entry in _candidate_entities():
-		var entity: Entity = entry
+		var entity: Node3D = entry
 		var center: Vector2 = _entity_screen_position(entity)
 		var radius: float = _entity_screen_radius(entity)
 		if rect.grow(radius).has_point(center):
@@ -533,6 +577,7 @@ func _process(delta: float) -> void:
 		_cancel_selection()
 	if hud != null and not hud.is_modal_open() and camera != null:
 		_process_camera_pan(delta)
+	_update_range_rings()
 	if not _shot_ping_issued and _shot_ping_type != "" and game != null and game.sim_time >= 1.2:
 		_shot_ping_issued = true
 		_issue_debug_ping(_shot_ping_type)
@@ -545,6 +590,55 @@ func _process(delta: float) -> void:
 		if _screenshot_timer >= _screenshot_delay:
 			_screenshot_taken = true
 			_capture_screenshot()
+
+# ---------------------------------------------------------------------------
+# Dashed range indicators (attack range, HQ absorption radius, expand preview)
+# ---------------------------------------------------------------------------
+
+func _update_range_rings() -> void:
+	if hud == null:
+		return
+	if game == null or camera == null or hud.is_modal_open():
+		hud.set_range_rings([])
+		return
+	var rings: Array = []
+	var selected: Array = hud.get_selection_entities()
+	for entry in selected:
+		if not is_instance_valid(entry):
+			continue
+		if entry is Unit:
+			var unit: Unit = entry as Unit
+			if unit.alive and unit.atk_range > 0.0:
+				rings.append({"points": _world_ring_points(unit.get_horizontal_position(), unit.atk_range), "color": Color(1.0, 0.58, 0.25, 0.92)})
+		elif entry is Building:
+			var building: Building = entry as Building
+			if not building.alive:
+				continue
+			if building.atk_range > 0.0:
+				rings.append({"points": _world_ring_points(building.get_horizontal_position(), building.atk_range), "color": Color(1.0, 0.58, 0.25, 0.92)})
+			if building.building_kind == "hq":
+				rings.append({"points": _world_ring_points(building.get_horizontal_position(), GameData.HQ_ABSORB_RADIUS), "color": Color(0.42, 0.85, 1.0, 0.95)})
+	var pending_type: String = hud.get_pending_ping_type()
+	if pending_type == "expand":
+		var ground: Vector3 = _screen_to_ground(get_viewport().get_mouse_position())
+		if ground.x < 1.0e8:
+			var expand_color: Color = Color(GameData.PINGS.get("expand", {}).get("color", Color(0.62, 0.78, 1.0)))
+			expand_color.a = 0.95
+			rings.append({"points": _world_ring_points(ground, GameData.HQ_ABSORB_RADIUS), "color": expand_color})
+	hud.set_range_rings(rings)
+
+func _world_ring_points(center: Vector3, radius: float) -> PackedVector2Array:
+	var pts: PackedVector2Array = PackedVector2Array()
+	var segments: int = 64
+	for i in range(segments + 1):
+		var angle: float = TAU * float(i) / float(segments)
+		var x: float = center.x + cos(angle) * radius
+		var z: float = center.z + sin(angle) * radius
+		var y: float = 0.0
+		if game != null and game.map_data != null:
+			y = game.map_data.height_at_world(Vector3(x, 0.0, z)) + 0.14
+		pts.append(camera.unproject_position(Vector3(x, y, z)))
+	return pts
 
 func _process_camera_pan(delta: float) -> void:
 	var input_dir: Vector2 = Vector2.ZERO

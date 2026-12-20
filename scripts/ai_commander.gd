@@ -55,6 +55,8 @@ var sim_time: float = 0.0
 # --- Economy / production -------------------------------------------------
 var production_cycle: int = 1
 var reserve_for_build: float = 0.0
+## Test hooks: when false the commander never launches autonomous attacks.
+var auto_attack_enabled: bool = true
 var build_note: String = ""
 var planned_army: int = 0
 var spent_economy: float = 0.0
@@ -844,9 +846,9 @@ func _find_tower_site(near: Vector3) -> Vector2i:
 	return site
 
 func _find_expansion_site(ci: int) -> Vector2i:
-	if not known_clusters.has(ci):
+	if ci < 0 or ci >= map_data.clusters.size():
 		return Vector2i(-1, -1)
-	var center: Vector3 = known_clusters[ci]["center"]
+	var center: Vector3 = map_data.cell_to_world(map_data.clusters[ci]["center"], true)
 	var site: Vector2i = game.find_build_site(team, "hq", center, 5, 6.0, 0.0, false, Game.BUILDING_GAP_CELLS)
 	if site.x < 0:
 		site = game.find_build_site(team, "hq", center, 5, 6.0, 0.0, true, Game.BUILDING_GAP_CELLS)
@@ -1280,16 +1282,21 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 				return {"ok": false, "reason": "这里不在基地建造范围内，没法加建兵营"}
 			return {"ok": true, "site_x": site.x, "site_y": site.y, "barracks_type": bt}
 		"expand":
-			var ci: int = _nearest_known_cluster(pos)
+			# The human commander can see the whole battlefield, so an expand ping
+			# may point at a resource cluster even before the AI has scouted it.
+			# A scouted cluster still wins over the static map data.
+			var known_ci: int = _nearest_known_cluster(pos)
+			var known_here: bool = known_ci >= 0 and _dist_xz(known_clusters[known_ci]["center"], pos) <= EXPAND_CLUSTER_RADIUS
+			var ci: int = known_ci if known_here else _nearest_cluster_any(pos)
 			if ci < 0:
-				return {"ok": false, "reason": "我还没侦察到这里的资源点"}
-			var cluster: Dictionary = known_clusters[ci]
-			var center: Vector3 = cluster["center"]
+				return {"ok": false, "reason": "这附近没有资源点"}
+			var center: Vector3 = known_clusters[ci]["center"] if known_here else map_data.cell_to_world(map_data.clusters[ci]["center"], true)
 			if _dist_xz(center, pos) > EXPAND_CLUSTER_RADIUS:
 				return {"ok": false, "reason": "离资源点太远，总部吸不到资源"}
-			if int(cluster.get("owner", -1)) == team or _own_hq_near(center, 24.0):
+			var owner_value: int = int(known_clusters[ci].get("owner", -1)) if known_here else int(map_data.clusters[ci].get("start_team", -1))
+			if owner_value == team or _own_hq_near(center, 24.0):
 				return {"ok": false, "reason": "那里已经是我们的地盘了"}
-			if int(cluster.get("owner", -1)) == enemy_team:
+			if owner_value == enemy_team:
 				return {"ok": false, "reason": "那里还在敌方控制下，先打下来再说"}
 			if _find_expansion_site(ci).x < 0:
 				return {"ok": false, "reason": "那里没有能放下总部的空地"}
@@ -1342,6 +1349,18 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 				return {"ok": false, "reason": "没有可撤退的部队"}
 			return {"ok": true}
 	return {"ok": false, "reason": "未知指令"}
+
+func _nearest_cluster_any(pos: Vector3) -> int:
+	var best: int = -1
+	var best_distance: float = INF
+	for ci in range(map_data.clusters.size()):
+		var cluster: Dictionary = map_data.clusters[ci]
+		var center: Vector3 = map_data.cell_to_world(cluster["center"], true)
+		var distance: float = _dist_xz(center, pos)
+		if distance < best_distance:
+			best_distance = distance
+			best = ci
+	return best
 
 func _nearest_known_cluster(pos: Vector3) -> int:
 	var best: int = -1
@@ -1473,17 +1492,18 @@ func _choose_goal() -> void:
 	if not retreat_ping.is_empty():
 		goal = _make_goal("retreat", retreat_ping["pos"], "ping", "按指令撤退", int(retreat_ping["id"]))
 	elif base_threat:
-		if squad_state == "attacking" and squad_manual and not squad_units.is_empty():
+		if squad_state == "attacking" and not squad_units.is_empty():
+			# A committed squad — automatic or player-ordered — keeps pushing.
+			# Newly produced units and all non-squad troops defend the base; the
+			# enemy can only stop the push by destroying every allied HQ before
+			# the squad finishes the enemy HQ. This avoids endless wave recalls.
 			goal = _make_goal("split_defend", threat_pos, "auto", "基地遇袭，主力继续进攻，余部回防")
+		elif not rally_ping.is_empty():
+			# A live rally order must not make the reserves throw the base away.
+			# Only an actual base attack overrides it and pulls them to defend.
+			goal = _make_goal("defend", threat_pos, "auto", "基地遇袭，优先回防")
 		else:
-			if squad_state == "attacking" and not squad_manual:
-				_cancel_auto_squad("回防基地")
-			if not rally_ping.is_empty():
-				# A live rally order must not make the reserves throw the base away.
-				# Only an actual base attack overrides it and pulls them to defend.
-				goal = _make_goal("defend", threat_pos, "auto", "基地遇袭，优先回防")
-			else:
-				goal = _auto_base_goal(own_base)
+			goal = _auto_base_goal(own_base)
 	elif not manual_attack.is_empty():
 		var attack_label: String = "全员进攻" if not all_in_ping.is_empty() else "按指令进攻"
 		var attack_id: int = int(all_in_ping["id"]) if not all_in_ping.is_empty() else int(attack_ping["id"])
@@ -1517,19 +1537,17 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 			_attack_cooldown_until = sim_time + ATTACK_RETRY_COOLDOWN
 			_last_attack_retreat_time = sim_time
 			return _make_goal("retreat", _retreat_point(units), "auto", "敌众我寡，全军撤退")
-		# Never let an automatically launched wave march into a freshly spawned
-		# wave. A full army may still out-race the pre-wave timer.
-		var hold_wave: bool = sim_time < wave_defend_until or ((game.next_wave_time - sim_time) < 25.0 and units.size() < DOOM_PUSH_ARMY)
-		if hold_wave:
-			_cancel_auto_squad("回防基地")
-			return _make_goal("gather", _retreat_point(units), "auto", "敌军来袭，依托防御塔防守")
+		# Keep an auto squad on the offensive through a wave spawn. Reserves and
+		# towers cover the base; base_threat later decides between split defense
+		# and recalling the squad. Canceling on every wave turned the AI into a
+		# purely reactive defender that could never finish the enemy HQ.
 		return _make_goal("attack", squad_target, "auto", "主动进攻敌方总部")
 	# A standing rally order keeps the reserves at the rally point instead of
 	# chasing special points or pre-wave timers. The AI may still launch an
 	# automatic attack from the gathered troops; only an actual base attack
 	# overrides the rally destination (handled by base_threat in _choose_goal).
 	if rally_active:
-		if sim_time >= _attack_cooldown_until and staging.size() >= ATTACK_POWER_MIN:
+		if auto_attack_enabled and sim_time >= _attack_cooldown_until and staging.size() >= ATTACK_POWER_MIN:
 			var rally_enemy_est: float = maxf(enemy_power_estimate, 1.0)
 			var rally_intel_ready: bool = _enemy_intel_ready()
 			var rally_blind_push: bool = not rally_intel_ready and planned_army >= DOOM_PUSH_ARMY
@@ -1550,7 +1568,7 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 	# A full army may commit even without fresh intel. Otherwise a stale scout
 	# sighting can freeze the game at the unit cap while waves only grow stronger.
 	var blind_push: bool = not intel_ready and planned_army >= DOOM_PUSH_ARMY
-	if sim_time >= _attack_cooldown_until and staging.size() >= ATTACK_POWER_MIN and (intel_ready or blind_push):
+	if auto_attack_enabled and sim_time >= _attack_cooldown_until and staging.size() >= ATTACK_POWER_MIN and (intel_ready or blind_push):
 		var enemy_est: float = maxf(enemy_power_estimate, 1.0)
 		if army_power >= enemy_est * ATTACK_RATIO:
 			if _begin_auto_attack(_known_enemy_base()):

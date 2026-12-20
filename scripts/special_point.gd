@@ -7,8 +7,16 @@ var owner_team: int = -1
 var capture_team: int = -1
 var capture_progress: float = 0.0
 var contested: bool = false
+var alive: bool = true
+var radius: float = 4.2
 var game: Node = null
 var ring: MeshInstance3D = null
+
+func get_horizontal_position() -> Vector3:
+	return Vector3(global_position.x, 0.0, global_position.z)
+
+func get_aim_position() -> Vector3:
+	return global_position + Vector3(0.0, 3.6, 0.0)
 var pillar: MeshInstance3D = null
 var orb: MeshInstance3D = null
 

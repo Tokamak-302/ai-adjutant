@@ -4,9 +4,17 @@ extends Node3D
 var team: int = -1
 var cell: Vector2i = Vector2i.ZERO
 var game: Node = null
-var base_income: float = 2.25
+var base_income: float = 3.75
+var alive: bool = true
+var radius: float = 2.2
 var crystal: MeshInstance3D = null
 var pad: MeshInstance3D = null
+
+func get_horizontal_position() -> Vector3:
+	return Vector3(global_position.x, 0.0, global_position.z)
+
+func get_aim_position() -> Vector3:
+	return global_position + Vector3(0.0, 1.5, 0.0)
 
 func setup(node_cell: Vector2i, owner_team: int, world_pos: Vector3) -> void:
 	cell = node_cell

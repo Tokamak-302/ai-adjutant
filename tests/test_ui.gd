@@ -96,6 +96,20 @@ func _run() -> void:
 		return
 	print("PASS selection info panel shows the group summary")
 
+	var resource: ResourceNode = scene.game.resource_nodes[0]
+	scene.hud.set_selection([resource])
+	await process_frame
+	if not scene.hud.selection_panel.visible or not scene.hud.selection_text.text.contains("晶矿资源点"):
+		_fail("resource node selection should show its info panel")
+		return
+	scene.hud.set_selection([scene.game.special_points[0]])
+	await process_frame
+	if not scene.hud.selection_panel.visible or not scene.hud.selection_text.text.contains("特殊中立点"):
+		_fail("special point selection should show its info panel")
+		return
+	scene.hud.clear_selection()
+	print("PASS resource and special point selection info")
+
 	scene.hud.select_ping_type("attack")
 	if not scene.hud.get_selection_entities().is_empty() or scene.hud.selection_panel.visible:
 		_fail("choosing a strategic ping should clear the unit selection")

@@ -9,16 +9,22 @@ func _run() -> void:
 	await process_frame
 	var total_steps: int = 6000
 	var map_seed: int = 42
+	var income_override: float = 0.0
 	var user_args: PackedStringArray = OS.get_cmdline_user_args()
 	if user_args.size() > 0:
 		total_steps = int(user_args[0])
 	if user_args.size() > 1:
 		map_seed = int(user_args[1])
-	print("boot steps=%d seed=%d" % [total_steps, map_seed])
+	if user_args.size() > 2:
+		income_override = float(user_args[2])
+	print("boot steps=%d seed=%d income=%.3f" % [total_steps, map_seed, income_override])
 	var game := Game.new()
 	root.add_child(game)
 	var wall_start: int = Time.get_ticks_msec()
 	game.start(map_seed, false)
+	if income_override > 0.0:
+		for node in game.resource_nodes:
+			node.base_income = income_override
 	var ai: AICommander = game.ai
 	print("start ai=%s units=%d buildings=%d resources=%.0f" % [str(ai != null), game.get_team_unit_count(0), game.get_team_buildings(0).size(), game.team_resources[0]])
 	for step in range(total_steps):

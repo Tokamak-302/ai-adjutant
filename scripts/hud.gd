@@ -574,7 +574,7 @@ func _build_help_overlay() -> void:
 	body.add_theme_font_size_override("normal_font_size", 15)
 	body.add_theme_font_size_override("bold_font_size", 15)
 	body.add_theme_color_override("default_color", C_TEXT)
-	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在附近已有防御塔或不在总部建造范围内时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位或建筑查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方全部总部被毁。\n敌军首波在 03:00 出动，之后每 2 分钟一波。[/color]"
+	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位、建筑、资源点和特殊中立点查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方全部总部被毁。\n敌军首波在 03:00 出动，之后每 2 分钟一波。[/color]"
 	column.add_child(body)
 	var button_row: HBoxContainer = HBoxContainer.new()
 	button_row.alignment = BoxContainer.ALIGNMENT_END
@@ -686,7 +686,7 @@ func _build_start_overlay() -> void:
 		["8 种战略指令", "进攻 · 全员 · 防守 · 集结 · 撤退 · 侦察 · 扩张 · 产能\n左键地图落点，右键取消；指令会显示接受或拒绝理由。"],
 		["编队波次", "进攻和撤退按已编队部队执行；集结指令会保留到取消，新兵优先前往集结点，已出发的编队不受影响。"],
 		["AI 自主运营", "经济、造兵、侦察、攻防、回防、换家与特殊点全部自行决策，人类不能直接微操。"],
-		["读图与选中", "左键点选或拖框查看任意阵营的单位和建筑；不影响 AI。WASD、屏幕边缘、滚轮可移动镜头。"],
+		["读图与选中", "左键点选或拖框查看任意阵营的单位、建筑、资源点和特殊点；选中时显示射程/汲取范围虚线，不影响 AI。WASD、屏幕边缘、滚轮可移动镜头。"],
 	]
 	for card_data in cards:
 		var card: PanelContainer = PanelContainer.new()
@@ -765,6 +765,10 @@ func set_selection_box(active: bool, start: Vector2, end: Vector2) -> void:
 	if overlay_canvas != null:
 		overlay_canvas.call("set_selection_box", active, start, end)
 
+func set_range_rings(rings: Array) -> void:
+	if overlay_canvas != null:
+		overlay_canvas.call("set_range_rings", rings)
+
 func set_selection(entities: Array) -> void:
 	var valid: Array = []
 	for entry in entities:
@@ -799,33 +803,50 @@ func _refresh_selection() -> void:
 
 func _selection_bbcode(entities: Array) -> String:
 	if entities.size() == 1:
-		var single: Entity = entities[0] as Entity
+		var single: Object = entities[0]
 		if single is Unit:
 			return _unit_bbcode(single as Unit)
 		if single is Building:
 			return _building_bbcode(single as Building)
+		if single is ResourceNode:
+			return _resource_bbcode(single as ResourceNode)
+		if single is SpecialPoint:
+			return _special_bbcode(single as SpecialPoint)
 		return ""
 	var unit_counts: Dictionary = {}
 	var building_counts: Dictionary = {}
+	var resource_count: int = 0
+	var special_counts: Dictionary = {}
 	var total_hp: float = 0.0
 	var total_max_hp: float = 0.0
+	var has_hp: bool = false
 	for entry in entities:
-		var entity: Entity = entry as Entity
-		if entity == null:
-			continue
-		total_hp += entity.hp
-		total_max_hp += entity.max_hp
-		if entity is Unit:
-			var unit: Unit = entity as Unit
+		if entry is Unit:
+			var unit: Unit = entry as Unit
 			unit_counts[unit.entity_label] = int(unit_counts.get(unit.entity_label, 0)) + 1
-		elif entity is Building:
-			var building: Building = entity as Building
+			total_hp += unit.hp
+			total_max_hp += unit.max_hp
+			has_hp = true
+		elif entry is Building:
+			var building: Building = entry as Building
 			var key: String = building.entity_label
 			if building.building_kind == "hq" and building.upgrade_level > 0:
 				key += " Lv.%d" % building.upgrade_level
 			building_counts[key] = int(building_counts.get(key, 0)) + 1
+			total_hp += building.hp
+			total_max_hp += building.max_hp
+			has_hp = true
+		elif entry is ResourceNode:
+			resource_count += 1
+		elif entry is SpecialPoint:
+			var point: SpecialPoint = entry as SpecialPoint
+			var sp_name: String = String(GameData.SPECIAL_NAMES.get(point.point_type, "特殊点"))
+			special_counts[sp_name] = int(special_counts.get(sp_name, 0)) + 1
 	var lines: PackedStringArray = PackedStringArray()
-	lines.append("[font_size=15][b]已选中 %d 个目标[/b][/font_size]  [color=#9fb3c8]生命 %d/%d[/color]" % [entities.size(), int(total_hp), int(total_max_hp)])
+	var header: String = "[font_size=15][b]已选中 %d 个目标[/b][/font_size]" % entities.size()
+	if has_hp:
+		header += "  [color=#9fb3c8]生命 %d/%d[/color]" % [int(total_hp), int(total_max_hp)]
+	lines.append(header)
 	if not unit_counts.is_empty():
 		var unit_parts: PackedStringArray = PackedStringArray()
 		for key in unit_counts.keys():
@@ -836,7 +857,51 @@ func _selection_bbcode(entities: Array) -> String:
 		for key in building_counts.keys():
 			building_parts.append("%s ×%d" % [String(key), int(building_counts[key])])
 		lines.append("[color=#62ccff]建筑[/color] " + "  ".join(building_parts))
+	if resource_count > 0:
+		lines.append("[color=#e8c97a]资源点[/color] 晶矿 ×%d" % resource_count)
+	if not special_counts.is_empty():
+		var special_parts: PackedStringArray = PackedStringArray()
+		for key in special_counts.keys():
+			special_parts.append("%s ×%d" % [String(key), int(special_counts[key])])
+		lines.append("[color=#c9a7ff]特殊点[/color] " + "  ".join(special_parts))
 	return "\n".join(lines)
+
+func _resource_bbcode(node: ResourceNode) -> String:
+	var owner_text: String = "未占领"
+	if node.team >= 0:
+		owner_text = GameData.team_name(node.team)
+	var status_text: String = "未被接收入总部"
+	if game != null:
+		for b in game.buildings:
+			if not b.alive or b.building_kind != "hq" or b.constructing or b.team != node.team:
+				continue
+			var d: float = Vector2(b.global_position.x - node.global_position.x, b.global_position.z - node.global_position.z).length()
+			if d <= GameData.HQ_ABSORB_RADIUS:
+				status_text = "已接入 %s 总部（收入 ×%.2f）" % [GameData.team_name(b.team), b.income_multiplier()]
+				break
+	var head: String = "[font_size=15][b]晶矿资源点[/b][/font_size]  [color=#9fb3c8]%s[/color]" % owner_text
+	var stats_line: String = "[color=#9fb3c8]基础产出[/color] %.2f/秒   [color=#9fb3c8]总部吸取半径[/color] %.0f" % [node.base_income, GameData.HQ_ABSORB_RADIUS]
+	var state_line: String = "[color=#9fb3c8]状态[/color] " + status_text
+	return head + "\n" + stats_line + "\n" + state_line
+
+func _special_bbcode(point: SpecialPoint) -> String:
+	var sp_name: String = String(GameData.SPECIAL_NAMES.get(point.point_type, "特殊点"))
+	var owner_text: String = "无主"
+	if point.owner_team >= 0:
+		owner_text = GameData.team_name(point.owner_team)
+	var state_parts: PackedStringArray = PackedStringArray()
+	state_parts.append("归属 " + owner_text)
+	if point.contested:
+		state_parts.append("争夺中")
+	elif point.capture_progress > 0.0:
+		state_parts.append("占领进度 %d%%" % int(round(point.capture_progress / GameData.SPECIAL_CAPTURE_TIME * 100.0)))
+	elif point.owner_team < 0:
+		state_parts.append("可占领")
+	var effect_text: String = "持续治疗效果：每秒恢复 2% 最大生命" if point.point_type == GameData.SPECIAL_HEAL else "防御增伤：范围内友军伤害 +15%"
+	var head: String = "[font_size=15][b]%s[/b][/font_size]  [color=#9fb3c8]特殊中立点[/color]" % sp_name
+	var stats_line: String = "[color=#9fb3c8]占领范围[/color] %.0f   [color=#9fb3c8]占领耗时[/color] %.0f 秒   [color=#9fb3c8]效果半径[/color] %.0f" % [GameData.SPECIAL_RADIUS, GameData.SPECIAL_CAPTURE_TIME, GameData.SPECIAL_EFFECT_RADIUS]
+	var state_line: String = "[color=#9fb3c8]状态[/color] " + " · ".join(state_parts)
+	return head + "\n" + stats_line + "\n" + state_line + "\n[color=#9fb3c8]" + effect_text + "[/color]"
 
 func _unit_bbcode(unit: Unit) -> String:
 	var role: String = String(unit.stats.get("role", ""))

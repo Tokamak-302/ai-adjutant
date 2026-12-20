@@ -8,6 +8,7 @@ var cursor_color: Color = Color.WHITE
 var selection_active: bool = false
 var selection_start: Vector2 = Vector2.ZERO
 var selection_end: Vector2 = Vector2.ZERO
+var range_rings: Array = []
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -30,13 +31,23 @@ func set_selection_box(active: bool, start: Vector2, end: Vector2) -> void:
 	selection_active = active
 	selection_start = start
 	selection_end = end
-	set_process(active or cursor_type != "")
+	set_process(active or cursor_type != "" or not range_rings.is_empty())
+	queue_redraw()
+
+func set_range_rings(rings: Array) -> void:
+	range_rings = rings
+	set_process(cursor_type != "" or selection_active or not range_rings.is_empty())
 	queue_redraw()
 
 func _process(_delta: float) -> void:
 	queue_redraw()
 
 func _draw() -> void:
+	for ring in range_rings:
+		if ring is Dictionary:
+			var points: PackedVector2Array = ring.get("points", PackedVector2Array())
+			var color: Color = ring.get("color", Color(1.0, 1.0, 1.0, 0.8))
+			_draw_dashed_loop(points, color, 2.0, 9.0, 7.0)
 	if selection_active:
 		var rect: Rect2 = Rect2(selection_start, selection_end - selection_start).abs()
 		draw_rect(rect, Color(0.35, 0.80, 1.0, 0.14), true)
@@ -52,6 +63,30 @@ func _draw() -> void:
 	if cursor_type != "":
 		var pos: Vector2 = get_viewport().get_mouse_position()
 		_draw_cursor(pos, cursor_type, cursor_color)
+
+func _draw_dashed_loop(points: PackedVector2Array, color: Color, width: float, dash: float, gap: float) -> void:
+	if points.size() < 3:
+		return
+	var cycle: float = dash + gap
+	var phase: float = 0.0
+	for i in range(points.size() - 1):
+		var a: Vector2 = points[i]
+		var b: Vector2 = points[i + 1]
+		var seg: float = a.distance_to(b)
+		if seg <= 0.001:
+			continue
+		var dir: Vector2 = (b - a) / seg
+		var t: float = 0.0
+		while t < seg:
+			var in_cycle: float = fmod(phase + t, cycle)
+			if in_cycle < dash:
+				var draw_len: float = minf(dash - in_cycle, seg - t)
+				if draw_len > 0.01:
+					draw_line(a + dir * t, a + dir * (t + draw_len), color, width, true)
+				t += maxf(draw_len, 0.01)
+			else:
+				t += maxf(minf(cycle - in_cycle, seg - t), 0.01)
+		phase = fmod(phase + seg, cycle)
 
 func _draw_cursor(pos: Vector2, shape: String, color: Color) -> void:
 	var shadow: Color = Color(0.0, 0.0, 0.0, 0.62)

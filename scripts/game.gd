@@ -44,6 +44,8 @@ var battle_log: Array[Dictionary] = []
 var first_wave_spawned: bool = false
 var income_total: Dictionary = {0: 0.0, 1: 0.0}
 var ping_markers: Dictionary = {}
+var projectiles: Array[Dictionary] = []
+var waves_enabled: bool = true
 var _step_count: int = 0
 var _accumulator: float = 0.0
 var _primary_hq_cache: Dictionary = {}
@@ -88,6 +90,7 @@ func start(p_seed: int, p_visual: bool = true) -> void:
 	battle_log.clear()
 	first_wave_spawned = false
 	ping_markers.clear()
+	projectiles.clear()
 	_primary_hq_cache.clear()
 
 	terrain_root = Node3D.new()
@@ -610,21 +613,128 @@ func unit_perform_attack(attacker: Unit, target: Entity) -> void:
 		return
 	var dmg := attacker.atk_damage * attacker.damage_factor()
 	dmg *= _special_damage_multiplier(attacker.team, attacker.get_horizontal_position())
-	if attacker.splash > 0.0:
-		var center := target.get_horizontal_position()
+	if attacker.projectile != "":
+		_launch_projectile(attacker, target, dmg)
+	else:
+		_apply_attack_damage(attacker, target, target.get_horizontal_position(), dmg, attacker.splash)
+		_spawn_attack_visual(attacker, target, attacker.projectile)
+
+func _apply_attack_damage(attacker: Entity, target: Entity, center: Vector3, dmg: float, splash: float) -> void:
+	var source: Node = attacker if is_instance_valid(attacker) else null
+	if splash > 0.0:
 		var victims: Array[Entity] = []
 		for u in units:
-			if u.alive and u.team != attacker.team and _dist_xz(u.get_horizontal_position(), center) <= attacker.splash + u.radius:
+			if u.alive and u.team != attacker.team and _dist_xz(u.get_horizontal_position(), center) <= splash + u.radius:
 				victims.append(u)
 		for b in buildings:
-			if b.alive and b.team != attacker.team and _dist_xz(b.get_horizontal_position(), center) <= attacker.splash + b.radius:
+			if b.alive and b.team != attacker.team and _dist_xz(b.get_horizontal_position(), center) <= splash + b.radius:
 				victims.append(b)
 		for v in victims:
-			v.take_damage(dmg, attacker)
-		_spawn_attack_visual(attacker, target, attacker.projectile)
-	else:
-		target.take_damage(dmg, attacker)
-		_spawn_attack_visual(attacker, target, attacker.projectile)
+			v.take_damage(dmg, source)
+	elif is_instance_valid(target) and target.alive:
+		target.take_damage(dmg, source)
+
+func _launch_projectile(attacker: Unit, target: Entity, dmg: float) -> void:
+	var kind: String = attacker.projectile
+	var start_pos: Vector3 = attacker.global_position + Vector3(0.0, 1.3 if not attacker.is_air() else 0.7, 0.0)
+	var end_pos: Vector3 = target.get_aim_position() + Vector3(0.0, 0.8 if not target.is_building() else 1.0, 0.0)
+	var dist: float = start_pos.distance_to(end_pos)
+	var speed: float = float(GameData.PROJECTILE_SPEEDS.get(kind, 40.0))
+	var duration: float = maxf(0.08, dist / speed)
+	var node: MeshInstance3D = null
+	if visual_enabled:
+		node = _make_projectile_visual(kind)
+		effects_root.add_child(node)
+		node.global_position = start_pos
+	projectiles.append({
+		"attacker": attacker,
+		"target": target,
+		"damage": dmg,
+		"splash": attacker.splash,
+		"kind": kind,
+		"start": start_pos,
+		"end": end_pos,
+		"duration": duration,
+		"remaining": duration,
+		"node": node,
+	})
+
+func _make_projectile_visual(kind: String) -> MeshInstance3D:
+	var colors := {
+		"bullet": Color(1.0, 0.86, 0.35),
+		"mortar": Color(1.0, 0.48, 0.2),
+		"holy": Color(1.0, 0.95, 0.72),
+		"bolt": Color(0.55, 0.9, 1.0),
+	}
+	var color: Color = colors.get(kind, Color(1.0, 0.9, 0.5))
+	var m := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.24 if kind == "mortar" else 0.16
+	sphere.height = sphere.radius * 2.0
+	m.mesh = sphere
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.emission_enabled = true
+	mat.emission = color * 1.8
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.material_override = mat
+	return m
+
+func _update_projectiles(dt: float) -> void:
+	if projectiles.is_empty():
+		return
+	var alive_list: Array[Dictionary] = []
+	for proj in projectiles:
+		proj["remaining"] = float(proj["remaining"]) - dt
+		var target: Entity = proj["target"]
+		if is_instance_valid(target) and target.alive:
+			proj["end"] = target.get_aim_position() + Vector3(0.0, 0.8 if not target.is_building() else 1.0, 0.0)
+		var duration: float = maxf(0.001, float(proj["duration"]))
+		if float(proj["remaining"]) <= 0.0:
+			var attacker: Entity = proj["attacker"]
+			if is_instance_valid(attacker):
+				var center: Vector3 = proj["end"]
+				_apply_attack_damage(attacker, target, Vector3(center.x, 0.0, center.z), float(proj["damage"]), float(proj["splash"]))
+				if float(proj["splash"]) > 0.0 and is_instance_valid(target):
+					_spawn_impact_visual(center)
+			var pnode: Node = proj.get("node")
+			if pnode != null and is_instance_valid(pnode):
+				pnode.queue_free()
+			continue
+		var t: float = clampf(1.0 - float(proj["remaining"]) / duration, 0.0, 1.0)
+		var start_pos: Vector3 = proj["start"]
+		var end_pos: Vector3 = proj["end"]
+		var pos: Vector3 = start_pos.lerp(end_pos, t)
+		if String(proj["kind"]) == "mortar":
+			pos.y += sin(PI * t) * 2.6
+		var node: MeshInstance3D = proj.get("node")
+		if node != null and is_instance_valid(node):
+			node.global_position = pos
+		alive_list.append(proj)
+	projectiles = alive_list
+
+func _spawn_impact_visual(pos: Vector3) -> void:
+	if not visual_enabled or effects_root == null:
+		return
+	var m := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 1.6
+	sphere.height = 0.35
+	m.mesh = sphere
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.45, 0.15)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.3, 0.1) * 1.5
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color.a = 0.55
+	m.material_override = mat
+	m.position = pos
+	effects_root.add_child(m)
+	var t := create_tween()
+	t.tween_property(m, "scale", Vector3(1.8, 1.0, 1.8), 0.22)
+	t.parallel().tween_property(mat, "albedo_color", Color(1.0, 0.45, 0.15, 0.0), 0.22)
+	t.tween_callback(m.queue_free)
 
 func building_perform_attack(attacker: Building, target: Entity) -> void:
 	if target == null or not target.alive:
@@ -757,6 +867,8 @@ func _update_specials(dt: float) -> void:
 							u.hp = minf(u.max_hp, u.hp + u.max_hp * 0.02 * dt)
 
 func _update_waves() -> void:
+	if game_over or not waves_enabled:
+		return
 	if wave_number == 0 and sim_time >= next_wave_time:
 		_spawn_wave()
 		return
@@ -764,17 +876,37 @@ func _update_waves() -> void:
 		_spawn_wave()
 
 func _wave_composition(n: int) -> Dictionary:
+	var base: Dictionary
 	if n <= 1:
-		return {"melee": 3, "ranged": 3, "scout": 1, "air": 1}
-	if n == 2:
-		return {"melee": 4, "ranged": 4, "support": 1, "air": 2}
-	if n == 3:
-		return {"melee": 4, "ranged": 4, "siege": 1, "scout": 1, "support": 1, "air": 2}
-	if n == 4:
-		return {"melee": 5, "ranged": 5, "siege": 1, "scout": 1, "support": 1, "air": 2}
-	if n == 5:
-		return {"melee": 6, "ranged": 6, "siege": 2, "scout": 1, "support": 1, "air": 3}
-	return {"melee": 7, "ranged": 7, "siege": 2, "scout": 1, "support": 1, "air": 3}
+		base = {"melee": 3, "ranged": 3, "scout": 1, "air": 1}
+	elif n == 2:
+		base = {"melee": 4, "ranged": 4, "support": 1, "air": 2}
+	elif n == 3:
+		base = {"melee": 4, "ranged": 4, "siege": 1, "scout": 1, "support": 1, "air": 2}
+	elif n == 4:
+		base = {"melee": 5, "ranged": 5, "siege": 1, "scout": 1, "support": 1, "air": 2}
+	elif n == 5:
+		base = {"melee": 6, "ranged": 6, "siege": 2, "scout": 1, "support": 1, "air": 3}
+	else:
+		base = {"melee": 7, "ranged": 7, "siege": 2, "scout": 1, "support": 1, "air": 3}
+	# Difficulty compensation: scale the wave's total head-count by WAVE_SCALE
+	# while keeping its unit-type identity intact.
+	var base_total := 0
+	for t in base.keys():
+		base_total += int(base[t])
+	var target_total := int(round(float(base_total) * GameData.WAVE_SCALE))
+	var extra := maxi(0, target_total - base_total)
+	var order: Array[String] = []
+	for t in GameData.UNIT_ORDER:
+		if base.has(t):
+			order.append(t)
+	var i := 0
+	while extra > 0 and not order.is_empty():
+		var t: String = order[i % order.size()]
+		base[t] = int(base[t]) + 1
+		extra -= 1
+		i += 1
+	return base
 
 func _spawn_wave() -> void:
 	wave_number += 1
@@ -850,6 +982,71 @@ func _check_game_over() -> void:
 		if ai != null:
 			ai.on_game_over(false)
 
+# ---------------------------------------------------------------------------
+# Unit collision handling
+# ---------------------------------------------------------------------------
+
+## Units occupy their current grid cell as soft obstacles so fresh paths flow
+## around a crowd. Flying units are not added: they pass over ground traffic.
+func _update_unit_blockers() -> void:
+	map_data.unit_blockers.clear()
+	for entry in units:
+		var u: Unit = entry
+		if not u.alive or u.flying:
+			continue
+		var c: Vector2i = map_data.world_to_cell(u.global_position)
+		if not map_data.in_bounds(c):
+			continue
+		var ci: int = map_data.idx(c)
+		map_data.unit_blockers[ci] = int(map_data.unit_blockers.get(ci, 0)) + 1
+
+## Push every overlapping pair apart. Ground units may only move onto a cell
+## they could legally step to, so separation never shoves them through walls.
+func _resolve_unit_overlaps() -> void:
+	for _pass_index in range(3):
+		for i in range(units.size()):
+			var a: Unit = units[i]
+			if not a.alive:
+				continue
+			for j in range(i + 1, units.size()):
+				var b: Unit = units[j]
+				if not b.alive:
+					continue
+				var pa: Vector3 = a.get_horizontal_position()
+				var pb: Vector3 = b.get_horizontal_position()
+				var dx: float = pb.x - pa.x
+				var dz: float = pb.z - pa.z
+				var dist: float = sqrt(dx * dx + dz * dz)
+				var min_dist: float = a.radius + b.radius
+				if dist >= min_dist:
+					continue
+				var dir_x: float
+				var dir_z: float
+				if dist > 0.001:
+					dir_x = dx / dist
+					dir_z = dz / dist
+				else:
+					# Deterministic fallback direction for perfectly stacked units.
+					var ang: float = float((a.get_instance_id() + b.get_instance_id()) % 6283) * 0.001
+					dir_x = cos(ang)
+					dir_z = sin(ang)
+				var push: float = (min_dist - dist) * 0.52
+				_try_push_unit(a, Vector3(-dir_x * push, 0.0, -dir_z * push))
+				_try_push_unit(b, Vector3(dir_x * push, 0.0, dir_z * push))
+
+func _try_push_unit(unit: Unit, delta: Vector3) -> void:
+	if unit == null or not unit.alive:
+		return
+	var old_pos: Vector3 = unit.global_position
+	var new_pos: Vector3 = Vector3(old_pos.x + delta.x, old_pos.y, old_pos.z + delta.z)
+	if not unit.flying:
+		var from_cell: Vector2i = map_data.world_to_cell(old_pos)
+		var to_cell: Vector2i = map_data.world_to_cell(new_pos)
+		if not map_data.can_step(from_cell, to_cell):
+			return
+	unit.global_position.x = new_pos.x
+	unit.global_position.z = new_pos.z
+
 func step_sim(dt: float) -> void:
 	if game_over:
 		return
@@ -857,12 +1054,15 @@ func step_sim(dt: float) -> void:
 	_step_count += 1
 	_update_economy(dt)
 	_update_specials(dt)
+	_update_unit_blockers()
 	for b in buildings.duplicate():
 		if b.alive:
 			b._process_step(dt)
 	for u in units.duplicate():
 		if u.alive:
 			u._process_step(dt)
+	_resolve_unit_overlaps()
+	_update_projectiles(dt)
 	_update_waves()
 	if ai != null:
 		ai.tick(dt)

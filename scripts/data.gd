@@ -15,6 +15,16 @@ const FIRST_WAVE_TIME := 180.0
 const WAVE_INTERVAL := 120.0
 const ATTACK_POWER_RATIO := 1.2
 const RETREAT_POWER_RATIO := 0.8
+const WAVE_SCALE := 1.5
+
+# Projectiles travel over time. Values are world metres per second; they are
+# deliberately slower than the old hitscan visuals so shots can be read.
+const PROJECTILE_SPEEDS := {
+	"bullet": 44.0,
+	"mortar": 16.0,
+	"holy": 28.0,
+	"bolt": 30.0,
+}
 const START_ALLY_HQ_CELL := Vector2i(6, 33)
 const START_ENEMY_HQ_CELL := Vector2i(33, 6)
 
@@ -41,14 +51,14 @@ const UNITS := {
 	},
 	"ranged": {
 		"name": "火铳手", "short": "火铳", "role": "远程持续输出",
-		"hp": 280.0, "damage": 20.0, "interval": 1.5, "range": 7.0,
+		"hp": 280.0, "damage": 20.0, "interval": 1.5, "range": 10.5,
 		"cost": 100.0, "train_time": 15.0, "speed": 3.4,
 		"vision": 10.0, "aggro": 9.0, "radius": 1.0,
 		"flying": false, "can_attack_air": true, "projectile": "bullet", "splash": 0.0,
 	},
 	"siege": {
 		"name": "迫击炮组", "short": "迫击炮", "role": "长射程范围攻城",
-		"hp": 260.0, "damage": 40.0, "interval": 3.0, "range": 12.0,
+		"hp": 260.0, "damage": 40.0, "interval": 3.0, "range": 18.0,
 		"cost": 150.0, "train_time": 22.0, "speed": 2.8,
 		"vision": 10.0, "aggro": 11.0, "radius": 1.2,
 		"flying": false, "can_attack_air": false, "projectile": "mortar", "splash": 3.0,
@@ -62,7 +72,7 @@ const UNITS := {
 	},
 	"support": {
 		"name": "随军祭司", "short": "祭司", "role": "自动治疗与减益",
-		"hp": 220.0, "damage": 8.0, "interval": 1.5, "range": 6.0,
+		"hp": 220.0, "damage": 8.0, "interval": 1.5, "range": 9.0,
 		"cost": 110.0, "train_time": 16.0, "speed": 3.2,
 		"vision": 10.0, "aggro": 8.0, "radius": 0.95,
 		"flying": false, "can_attack_air": false, "projectile": "holy", "splash": 0.0,
@@ -71,7 +81,7 @@ const UNITS := {
 	},
 	"air": {
 		"name": "双足飞龙", "short": "飞龙", "role": "空军",
-		"hp": 300.0, "damage": 22.0, "interval": 1.6, "range": 4.0,
+		"hp": 300.0, "damage": 22.0, "interval": 1.6, "range": 6.0,
 		"cost": 140.0, "train_time": 20.0, "speed": 4.8,
 		"vision": 11.0, "aggro": 9.0, "radius": 1.15,
 		"flying": true, "can_attack_air": true, "projectile": "bolt", "splash": 0.0,

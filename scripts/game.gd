@@ -1,0 +1,1088 @@
+class_name Game
+extends Node3D
+
+const FIXED_DT := 0.1
+const AI_TEAM := 0
+const ENEMY_TEAM := 1
+const WAVE_BASE := 180.0
+const WAVE_INTERVAL := 120.0
+const BUILDING_GAP_CELLS := 1
+
+var visual_enabled: bool = true
+var map_data: MapData
+var map_seed: int = 1
+var rng := RandomNumberGenerator.new()
+var sim_time: float = 0.0
+var speed: float = 1.0
+var paused: bool = false
+var running: bool = false
+var game_over: bool = false
+var result: String = ""
+var result_detail: String = ""
+
+var units: Array[Unit] = []
+var buildings: Array[Building] = []
+var resource_nodes: Array[ResourceNode] = []
+var special_points: Array[SpecialPoint] = []
+var cluster_nodes: Dictionary = {}
+var team_resources: Dictionary = {0: 400.0, 1: 400.0}
+var dead_queue: Array[Entity] = []
+var ai: AICommander = null
+var ai_team: int = AI_TEAM
+
+var terrain_root: Node3D = null
+var units_root: Node3D = null
+var buildings_root: Node3D = null
+var special_root: Node3D = null
+var effects_root: Node3D = null
+
+var wave_number: int = 0
+var next_wave_time: float = WAVE_BASE
+var wave_history: Array[Dictionary] = []
+var kill_log: Array[Dictionary] = []
+var battle_log: Array[Dictionary] = []
+var first_wave_spawned: bool = false
+var income_total: Dictionary = {0: 0.0, 1: 0.0}
+var ping_markers: Dictionary = {}
+var _step_count: int = 0
+var _accumulator: float = 0.0
+var _primary_hq_cache: Dictionary = {}
+
+func _process(delta: float) -> void:
+	if not running or paused or game_over:
+		return
+	_accumulator += delta * speed
+	var steps := 0
+	while _accumulator >= FIXED_DT and steps < 30:
+		step_sim(FIXED_DT)
+		_accumulator -= FIXED_DT
+		steps += 1
+		if game_over:
+			break
+
+func start(p_seed: int, p_visual: bool = true) -> void:
+	visual_enabled = p_visual
+	map_seed = p_seed
+	rng.seed = p_seed
+	map_data = MapData.new()
+	map_data.setup(p_seed)
+	sim_time = 0.0
+	speed = 1.0
+	paused = false
+	running = true
+	game_over = false
+	result = ""
+	result_detail = ""
+	units.clear()
+	buildings.clear()
+	resource_nodes.clear()
+	special_points.clear()
+	cluster_nodes.clear()
+	dead_queue.clear()
+	team_resources = {0: GameData.START_RESOURCES, 1: GameData.START_RESOURCES}
+	income_total = {0: 0.0, 1: 0.0}
+	wave_number = 0
+	next_wave_time = WAVE_BASE
+	wave_history.clear()
+	kill_log.clear()
+	battle_log.clear()
+	first_wave_spawned = false
+	ping_markers.clear()
+	_primary_hq_cache.clear()
+
+	terrain_root = Node3D.new()
+	terrain_root.name = "Terrain"
+	add_child(terrain_root)
+	units_root = Node3D.new()
+	units_root.name = "Units"
+	add_child(units_root)
+	buildings_root = Node3D.new()
+	buildings_root.name = "Buildings"
+	add_child(buildings_root)
+	special_root = Node3D.new()
+	special_root.name = "Special"
+	add_child(special_root)
+	effects_root = Node3D.new()
+	effects_root.name = "Effects"
+	add_child(effects_root)
+
+	if visual_enabled:
+		_build_terrain()
+	_spawn_resource_nodes()
+	_spawn_special_points()
+	_spawn_starting_bases()
+	_spawn_creeps()
+	ai = AICommander.new()
+	ai.setup(self, AI_TEAM)
+	ai.initialize()
+
+func _build_terrain() -> void:
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(160.0, 160.0)
+	ground.mesh = plane
+	ground.position.y = -0.04
+	var gmat := StandardMaterial3D.new()
+	gmat.albedo_color = Color(0.18, 0.25, 0.17)
+	gmat.roughness = 1.0
+	ground.material_override = gmat
+	terrain_root.add_child(ground)
+
+	var high_mesh := BoxMesh.new()
+	high_mesh.size = Vector3(4.0, 1.0, 4.0)
+	var high_mat := StandardMaterial3D.new()
+	high_mat.albedo_color = Color(0.36, 0.33, 0.27)
+	high_mat.roughness = 0.95
+	high_mesh.material = high_mat
+	for c in map_data.high_cells:
+		var w: Vector3 = map_data.cell_to_world(c, false)
+		var m := MeshInstance3D.new()
+		m.mesh = high_mesh
+		m.position = Vector3(w.x, 0.5, w.z)
+		terrain_root.add_child(m)
+
+	var ramp_mesh := BoxMesh.new()
+	ramp_mesh.size = Vector3(4.0, 0.5, 4.0)
+	var ramp_mat := StandardMaterial3D.new()
+	ramp_mat.albedo_color = Color(0.55, 0.47, 0.32)
+	ramp_mat.roughness = 0.9
+	ramp_mesh.material = ramp_mat
+	for c in map_data.ramp_cells:
+		var w: Vector3 = map_data.cell_to_world(c, false)
+		var m := MeshInstance3D.new()
+		m.mesh = ramp_mesh
+		m.position = Vector3(w.x, 0.25, w.z)
+		terrain_root.add_child(m)
+
+	var trunk_mesh := CylinderMesh.new()
+	trunk_mesh.top_radius = 0.3
+	trunk_mesh.bottom_radius = 0.45
+	trunk_mesh.height = 1.9
+	var trunk_mat := StandardMaterial3D.new()
+	trunk_mat.albedo_color = Color(0.22, 0.15, 0.10)
+	trunk_mat.roughness = 1.0
+	trunk_mesh.material = trunk_mat
+	var crown_mesh := SphereMesh.new()
+	crown_mesh.radius = 1.3
+	crown_mesh.height = 2.5
+	var crown_mat := StandardMaterial3D.new()
+	crown_mat.albedo_color = Color(0.12, 0.30, 0.14)
+	crown_mat.roughness = 1.0
+	crown_mesh.material = crown_mat
+	for c in range(MapData.N):
+		if map_data.cells[c] != MapData.OBSTACLE:
+			continue
+		var cell := Vector2i(c % MapData.SIZE, c / MapData.SIZE)
+		var w: Vector3 = map_data.cell_to_world(cell, false)
+		var trunk := MeshInstance3D.new()
+		trunk.mesh = trunk_mesh
+		trunk.position = Vector3(w.x, 0.95, w.z)
+		terrain_root.add_child(trunk)
+		var crown := MeshInstance3D.new()
+		crown.mesh = crown_mesh
+		crown.position = Vector3(w.x, 2.7, w.z)
+		terrain_root.add_child(crown)
+
+func _spawn_resource_nodes() -> void:
+	for ci in range(map_data.clusters.size()):
+		var cluster: Dictionary = map_data.clusters[ci]
+		var nodes: Array[ResourceNode] = []
+		for c in cluster["cells"]:
+			var cell: Vector2i = c
+			if not map_data.in_bounds(cell):
+				continue
+			var node := ResourceNode.new()
+			node.game = self
+			var w: Vector3 = map_data.cell_to_world(cell, true)
+			node.setup(cell, int(cluster["start_team"]), w)
+			add_child(node)
+			resource_nodes.append(node)
+			nodes.append(node)
+			map_data.no_build[map_data.idx(cell)] = 1
+		cluster_nodes[ci] = nodes
+
+func _spawn_special_points() -> void:
+	for sd in map_data.special_defs:
+		var cell: Vector2i = sd["cell"]
+		var sp := SpecialPoint.new()
+		sp.game = self
+		var w: Vector3 = map_data.cell_to_world(cell, true)
+		sp.setup(String(sd["type"]), cell, w)
+		special_root.add_child(sp)
+		special_points.append(sp)
+
+func _spawn_starting_bases() -> void:
+	var ally_hq := place_starting_building(0, "hq", MapData.S_ALLY, "")
+	if ally_hq != null:
+		ally_hq.finish_now()
+	var enemy_hq := place_starting_building(1, "hq", MapData.S_ENEMY, "")
+	if enemy_hq != null:
+		enemy_hq.finish_now()
+	# Enemy strongpoint: two towers and two barracks, static and without an economy.
+	var enemy_hq_pos := get_primary_hq_position(1)
+	place_starting_near(1, "tower", enemy_hq_pos + Vector3(-24.0, 0.0, 8.0), 8)
+	place_starting_near(1, "tower", enemy_hq_pos + Vector3(-10.0, 0.0, 22.0), 8)
+	place_starting_near(1, "barracks", enemy_hq_pos + Vector3(14.0, 0.0, 14.0), 8, "melee")
+	place_starting_near(1, "barracks", enemy_hq_pos + Vector3(-16.0, 0.0, -8.0), 8, "ranged")
+
+func place_starting_near(team: int, kind: String, near_pos: Vector3, radius_cells: int, barracks_type: String = "") -> Building:
+	var site := find_build_site(team, kind, near_pos, radius_cells, 0.0, 18.0, true)
+	if site.x < 0:
+		return null
+	var b := place_building(team, kind, site, barracks_type, true)
+	if b != null:
+		b.finish_now()
+	return b
+
+func _spawn_creeps() -> void:
+	for ci in range(map_data.clusters.size()):
+		var cluster: Dictionary = map_data.clusters[ci]
+		if not bool(cluster["guarded"]):
+			continue
+		var center_cell: Vector2i = cluster["center"]
+		var positions: Array[Vector2i] = [center_cell + Vector2i(-3, 1), center_cell + Vector2i(3, -1)]
+		for i in range(positions.size()):
+			var cell: Vector2i = _find_open_cell(positions[i], 2, false)
+			if cell.x >= 0:
+				var u := spawn_unit(2, "ranged" if i == 0 else "melee", map_data.cell_to_world(cell, true), true)
+				if u != null:
+					u.order_hold_at(map_data.cell_to_world(cell, false))
+	for sp in special_points:
+		var center: Vector2i = sp.cell
+		var positions: Array[Vector2i] = [center + Vector2i(-4, 0), center + Vector2i(4, 1), center + Vector2i(0, 4)]
+		for i in range(positions.size()):
+			var cell: Vector2i = _find_open_cell(positions[i], 2, false)
+			if cell.x >= 0:
+				var u := spawn_unit(2, "ranged" if i != 1 else "melee", map_data.cell_to_world(cell, true), true)
+				if u != null:
+					u.order_hold_at(map_data.cell_to_world(cell, false))
+
+func _find_open_cell(center: Vector2i, radius: int, for_building: bool) -> Vector2i:
+	for r in range(0, radius + 1):
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) != r and absi(dy) != r:
+					continue
+				var c := center + Vector2i(dx, dy)
+				if not map_data.in_bounds(c):
+					continue
+				if map_data.cells[map_data.idx(c)] == MapData.OBSTACLE:
+					continue
+				if map_data.occupied[map_data.idx(c)] != 0:
+					continue
+				if not for_building and map_data.no_build[map_data.idx(c)] != 0:
+					continue
+				return c
+	return Vector2i(-1, -1)
+
+func _spawn_hq_start() -> void:
+	pass
+
+func find_build_site(team: int, kind: String, near_pos: Vector3, scan_radius_cells: int = 8, min_hq_dist: float = 0.0, max_hq_dist: float = 18.0, ignore_units: bool = false, gap_cells: int = 0) -> Vector2i:
+	var center_cell := map_data.world_to_cell(near_pos)
+	var best := Vector2i(-1, -1)
+	var best_score := 1e20
+	for dy in range(-scan_radius_cells, scan_radius_cells + 1):
+		for dx in range(-scan_radius_cells, scan_radius_cells + 1):
+			var c := center_cell + Vector2i(dx, dy)
+			if c.x < 1 or c.y < 1 or c.x >= MapData.SIZE - 1 or c.y >= MapData.SIZE - 1:
+				continue
+			if not _can_place_site(team, kind, c, min_hq_dist, max_hq_dist, ignore_units, gap_cells):
+				continue
+			var score := float(dx * dx + dy * dy)
+			if score < best_score:
+				best_score = score
+				best = c
+	return best
+
+func _has_building_gap(kind: String, top_left: Vector2i, gap_cells: int) -> bool:
+	if gap_cells <= 0:
+		return true
+	var fp: Array = GameData.FOOTPRINTS[kind]
+	for off in fp:
+		var c: Vector2i = top_left + off
+		for dy in range(-gap_cells, gap_cells + 1):
+			for dx in range(-gap_cells, gap_cells + 1):
+				var n := c + Vector2i(dx, dy)
+				if not map_data.in_bounds(n):
+					continue
+				if map_data.occupied[map_data.idx(n)] != 0:
+					return false
+	return true
+
+func _can_place_site(team: int, kind: String, top_left: Vector2i, min_hq_dist: float, max_hq_dist: float, ignore_units: bool, gap_cells: int = 0) -> bool:
+	if not map_data.can_place(kind, top_left):
+		return false
+	if not _has_building_gap(kind, top_left, gap_cells):
+		return false
+	var fp_center: Vector3 = map_data.footprint_center(kind, top_left)
+	var ok_hq := false
+	if kind == "hq":
+		if min_hq_dist <= 0.0:
+			ok_hq = true
+		else:
+			for b in buildings:
+				if b.alive and b.building_kind == "hq" and b.team == team and not b.constructing:
+					if _dist_xz(b.global_position, fp_center) >= min_hq_dist:
+						ok_hq = true
+						break
+	else:
+		for b in buildings:
+			if b.alive and b.team == team and b.building_kind == "hq" and not b.constructing:
+				var d := _dist_xz(b.global_position, fp_center)
+				if d >= min_hq_dist and d <= max_hq_dist:
+					ok_hq = true
+					break
+	if not ok_hq:
+		return false
+	if not ignore_units:
+		for u in units:
+			if not u.alive or u.team == 2:
+				continue
+			if _dist_xz(u.get_horizontal_position(), fp_center) < 4.8:
+				return false
+	return true
+
+func place_building(team: int, kind: String, top_left: Vector2i, barracks_type: String = "", free: bool = false) -> Building:
+	if not map_data.can_place(kind, top_left):
+		return null
+	if not free:
+		var cost := building_cost(kind)
+		if team_resources.get(team, 0.0) < cost:
+			return null
+		team_resources[team] = float(team_resources[team]) - cost
+	if not free and kind != "hq":
+		var fp_center: Vector3 = map_data.footprint_center(kind, top_left)
+		var in_range := false
+		for b in buildings:
+			if b.alive and b.team == team and b.building_kind == "hq" and not b.constructing:
+				if _dist_xz(b.global_position, fp_center) <= GameData.BASE_BUILD_RADIUS:
+					in_range = true
+					break
+		if not in_range:
+			if not free:
+				team_resources[team] = float(team_resources[team]) + building_cost(kind)
+			return null
+	var b := Building.new()
+	b.game = self
+	b.setup(self, team, kind, top_left, barracks_type)
+	buildings_root.add_child(b)
+	buildings.append(b)
+	return b
+
+func place_starting_building(team: int, kind: String, top_left: Vector2i, barracks_type: String) -> Building:
+	return place_building(team, kind, top_left, barracks_type, true)
+
+func building_cost(kind: String) -> float:
+	if kind == "hq":
+		return float(GameData.HQ["cost"])
+	if kind == "barracks":
+		return float(GameData.BARRACKS["cost"])
+	if kind == "tower":
+		return float(GameData.TOWER["cost"])
+	return 0.0
+
+func _dist_xz(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+func queue_unit(barracks: Building, unit_type: String) -> bool:
+	if barracks == null or not barracks.alive or barracks.constructing:
+		return false
+	if barracks.building_kind != "barracks":
+		return false
+	if teammates_unit_count(barracks.team) >= GameData.UNIT_CAP:
+		return false
+	var cost := GameData.unit_cost(unit_type)
+	if team_resources.get(barracks.team, 0.0) < cost:
+		return false
+	team_resources[barracks.team] = float(team_resources[barracks.team]) - cost
+	barracks.add_train_order(unit_type)
+	return true
+
+func teammates_unit_count(team: int) -> int:
+	return get_team_unit_count(team)
+
+func start_hq_upgrade(hq: Building) -> bool:
+	if hq == null or not hq.alive or hq.constructing or hq.upgrading:
+		return false
+	var cost := hq.get_next_upgrade_cost()
+	if cost < 0.0:
+		return false
+	if team_resources.get(hq.team, 0.0) < cost:
+		return false
+	team_resources[hq.team] = float(team_resources[hq.team]) - cost
+	if not hq.start_upgrade():
+		team_resources[hq.team] = float(team_resources[hq.team]) + cost
+		return false
+	return true
+
+func spawn_unit_from_barracks(barracks: Building, unit_type: String) -> Unit:
+	var center: Vector2i = barracks.cell
+	var cell := _find_open_cell(center, 5, false)
+	if cell.x < 0:
+		return null
+	var w: Vector3 = map_data.cell_to_world(cell, true)
+	var u := spawn_unit(barracks.team, unit_type, w, false)
+	if u != null and barracks.has_rally_point:
+		u.order_move_to(barracks.rally_point)
+	return u
+
+func spawn_unit(team: int, unit_type: String, world_pos: Vector3, is_creep: bool = false) -> Unit:
+	if team != 2 and not is_creep and get_team_unit_count(team) >= GameData.UNIT_CAP:
+		return null
+	if not GameData.UNITS.has(unit_type):
+		return null
+	var u := Unit.new()
+	u.game = self
+	u.setup(self, team, unit_type, world_pos, is_creep)
+	units_root.add_child(u)
+	units.append(u)
+	return u
+
+func get_team_unit_count(team: int) -> int:
+	var count := 0
+	for u in units:
+		if u.alive and u.team == team and not u.is_creep:
+			count += 1
+	return count
+
+func get_team_units(team: int) -> Array[Unit]:
+	var out: Array[Unit] = []
+	for u in units:
+		if u.alive and u.team == team and not u.is_creep:
+			out.append(u)
+	return out
+
+func get_team_buildings(team: int) -> Array[Building]:
+	var out: Array[Building] = []
+	for b in buildings:
+		if b.alive and b.team == team:
+			out.append(b)
+	return out
+
+func get_team_hqs(team: int) -> Array[Building]:
+	var out: Array[Building] = []
+	for b in buildings:
+		if b.alive and b.team == team and b.building_kind == "hq":
+			out.append(b)
+	return out
+
+func get_active_hqs(team: int) -> Array[Building]:
+	var out: Array[Building] = []
+	for b in buildings:
+		if b.alive and b.team == team and b.building_kind == "hq" and not b.constructing:
+			out.append(b)
+	return out
+
+func get_primary_hq(team: int) -> Building:
+	if _primary_hq_cache.has(team):
+		var cached: Building = _primary_hq_cache[team]
+		if is_instance_valid(cached) and cached.alive and cached.team == team and cached.building_kind == "hq":
+			return cached
+	var best: Building = null
+	var best_dist := 1e20
+	var anchor := map_data.footprint_center("hq", MapData.S_ALLY if team == 0 else MapData.S_ENEMY)
+	for b in buildings:
+		if b.alive and b.team == team and b.building_kind == "hq":
+			var d := _dist_xz(b.global_position, anchor)
+			if d < best_dist:
+				best_dist = d
+				best = b
+	_primary_hq_cache[team] = best
+	return best
+
+func get_primary_hq_position(team: int) -> Vector3:
+	var hq := get_primary_hq(team)
+	if hq != null:
+		return hq.global_position
+	if team == 0:
+		return map_data.footprint_center("hq", MapData.S_ALLY)
+	return map_data.footprint_center("hq", MapData.S_ENEMY)
+
+func get_income_rate(team: int) -> float:
+	var rate := 0.0
+	for hq in get_active_hqs(team):
+		var nodes_income := 0.0
+		for n in resource_nodes:
+			if n.team == team and _dist_xz(hq.global_position, n.global_position) <= GameData.HQ_ABSORB_RADIUS:
+				nodes_income += n.base_income
+		rate += nodes_income * hq.income_multiplier()
+	return rate
+
+func get_team_power(team: int) -> float:
+	var entries: Array = []
+	for u in units:
+		if u.alive and u.team == team and not u.is_creep:
+			entries.append({"hp": u.hp, "damage": u.atk_damage, "interval": u.atk_interval, "range": u.atk_range})
+	for b in buildings:
+		if b.alive and b.team == team and b.building_kind == "tower" and not b.constructing:
+			entries.append({"hp": b.hp, "damage": b.atk_damage, "interval": b.atk_interval, "range": b.atk_range})
+	return float(GameData.power_entries(entries)["power"])
+
+func count_team_units_and_queued(team: int, unit_type: String) -> int:
+	var count := 0
+	for u in units:
+		if u.alive and u.team == team and not u.is_creep and u.unit_type == unit_type:
+			count += 1
+	for b in buildings:
+		if b.alive and b.team == team and b.building_kind == "barracks":
+			for q in b.queue_units:
+				if q == unit_type:
+					count += 1
+	return count
+
+func count_team_barracks(team: int, include_constructing: bool = true) -> int:
+	var count := 0
+	for b in buildings:
+		if b.alive and b.team == team and b.building_kind == "barracks":
+			if include_constructing or not b.constructing:
+				count += 1
+	return count
+
+func find_nearest_enemy(attacker: Entity, radius: float, can_attack_air: bool, include_buildings: bool = true) -> Entity:
+	if attacker == null or not attacker.alive:
+		return null
+	var best: Entity = null
+	var best_d := 1e20
+	var allows_buildings := include_buildings
+	if attacker is Unit and (attacker as Unit).is_creep:
+		allows_buildings = false
+	for u in units:
+		if not u.alive or u.team == attacker.team:
+			continue
+		if u.team == GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:
+			continue
+		if u.team != GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:
+			pass
+		elif u.team == GameData.TEAM_NEUTRAL and attacker.team != GameData.TEAM_NEUTRAL:
+			pass
+		if u.is_air() and not can_attack_air:
+			continue
+		var d := attacker.horizontal_distance_to(u)
+		if d <= radius + u.radius:
+			if d < best_d:
+				best_d = d
+				best = u
+	if best != null:
+		return best
+	if not allows_buildings:
+		return null
+	for b in buildings:
+		if not b.alive or b.team == attacker.team or b.team == GameData.TEAM_NEUTRAL:
+			continue
+		var d := attacker.horizontal_distance_to(b)
+		if d <= radius + b.radius:
+			if d < best_d:
+				best_d = d
+				best = b
+	return best
+
+func find_heal_target(unit: Unit, radius: float) -> Unit:
+	var best: Unit = null
+	var best_ratio := 1.0
+	for u in units:
+		if not u.alive or u == unit or u.team != unit.team or u.is_creep:
+			continue
+		if u.hp >= u.max_hp - 0.5:
+			continue
+		if unit.horizontal_distance_to(u) > radius + u.radius:
+			continue
+		var ratio := u.hp / u.max_hp
+		if ratio < best_ratio:
+			best_ratio = ratio
+			best = u
+	return best
+
+func find_debuff_target(unit: Unit, radius: float) -> Unit:
+	var best: Unit = null
+	var best_d := 1e20
+	for u in units:
+		if not u.alive or u.team == unit.team or u.is_creep:
+			continue
+		var d := unit.horizontal_distance_to(u)
+		if d <= radius + u.radius and d < best_d:
+			best_d = d
+			best = u
+	return best
+
+func unit_perform_attack(attacker: Unit, target: Entity) -> void:
+	if target == null or not target.alive:
+		return
+	var dmg := attacker.atk_damage * attacker.damage_factor()
+	dmg *= _special_damage_multiplier(attacker.team, attacker.get_horizontal_position())
+	if attacker.splash > 0.0:
+		var center := target.get_horizontal_position()
+		var victims: Array[Entity] = []
+		for u in units:
+			if u.alive and u.team != attacker.team and _dist_xz(u.get_horizontal_position(), center) <= attacker.splash + u.radius:
+				victims.append(u)
+		for b in buildings:
+			if b.alive and b.team != attacker.team and _dist_xz(b.get_horizontal_position(), center) <= attacker.splash + b.radius:
+				victims.append(b)
+		for v in victims:
+			v.take_damage(dmg, attacker)
+		_spawn_attack_visual(attacker, target, attacker.projectile)
+	else:
+		target.take_damage(dmg, attacker)
+		_spawn_attack_visual(attacker, target, attacker.projectile)
+
+func building_perform_attack(attacker: Building, target: Entity) -> void:
+	if target == null or not target.alive:
+		return
+	var dmg := attacker.atk_damage
+	dmg *= _special_damage_multiplier(attacker.team, attacker.get_horizontal_position())
+	target.take_damage(dmg, attacker)
+	_spawn_attack_visual(attacker, target, "tower")
+
+func _special_damage_multiplier(team: int, pos: Vector3) -> float:
+	for sp in special_points:
+		if sp.owner_team == team and sp.point_type == GameData.SPECIAL_DEFENSE:
+			if _dist_xz(sp.global_position, pos) <= GameData.SPECIAL_EFFECT_RADIUS:
+				return 1.15
+	return 1.0
+
+func on_entity_died(entity: Entity, source: Node = null) -> void:
+	if entity == null:
+		return
+	if dead_queue.has(entity):
+		return
+	dead_queue.append(entity)
+	var entry := {"time": sim_time, "label": entity.entity_label, "team": entity.team, "is_building": entity.is_building()}
+	var source_label := ""
+	if source != null and source is Entity:
+		source_label = (source as Entity).entity_label
+		entry["by"] = source_label
+	if entity.team == 1 and not entity.is_building():
+		entry["event"] = "enemy_unit_killed"
+	elif entity.team == 1 and entity.is_building():
+		entry["event"] = "enemy_building_killed"
+	elif entity.team == 0:
+		entry["event"] = "ally_lost"
+	else:
+		entry["event"] = "neutral_killed"
+	kill_log.append(entry)
+	if kill_log.size() > 80:
+		kill_log.pop_front()
+	if entity.is_building():
+		battle_log.append({"time": sim_time, "text": "%s 摧毁了 %s 的 %s" % [source_label if source_label != "" else "战场", GameData.team_name(entity.team), entity.entity_label]})
+	else:
+		battle_log.append({"time": sim_time, "text": "%s 击杀了 %s" % [source_label if source_label != "" else "战场", entity.entity_label]})
+	if battle_log.size() > 40:
+		battle_log.pop_front()
+	if visual_enabled:
+		_spawn_death_visual(entity)
+	if ai != null:
+		ai.on_entity_died(entity, source)
+
+func on_building_complete(building: Building) -> void:
+	if ai != null:
+		ai.on_building_complete(building)
+
+func on_hq_upgraded(hq: Building) -> void:
+	if ai != null:
+		ai.on_hq_upgraded(hq)
+
+func _update_economy(dt: float) -> void:
+	for n in resource_nodes:
+		var nearest_hq: Building = null
+		var nearest_d := 1e20
+		for b in buildings:
+			if not b.alive or b.building_kind != "hq" or b.constructing:
+				continue
+			var d := _dist_xz(b.global_position, n.global_position)
+			if d <= GameData.HQ_ABSORB_RADIUS and d < nearest_d:
+				nearest_d = d
+				nearest_hq = b
+		if nearest_hq != null and n.team != nearest_hq.team:
+			n.set_team(nearest_hq.team)
+	for b in buildings:
+		if not b.alive or b.building_kind != "hq" or b.constructing:
+			continue
+		var base_income := 0.0
+		for n in resource_nodes:
+			if n.team == b.team and _dist_xz(b.global_position, n.global_position) <= GameData.HQ_ABSORB_RADIUS:
+				base_income += n.base_income
+		var gain := base_income * b.income_multiplier() * dt
+		team_resources[b.team] = float(team_resources[b.team]) + gain
+		income_total[b.team] = float(income_total.get(b.team, 0.0)) + gain
+
+func _update_specials(dt: float) -> void:
+	for sp in special_points:
+		var present_ally := 0
+		var present_enemy := 0
+		for u in units:
+			if not u.alive or u.team == 2:
+				continue
+			if _dist_xz(u.get_horizontal_position(), sp.global_position) <= GameData.SPECIAL_RADIUS:
+				if u.team == 0:
+					present_ally += 1
+				elif u.team == 1:
+					present_enemy += 1
+		sp.contested = present_ally > 0 and present_enemy > 0
+		if present_ally > 0 and present_enemy == 0:
+			if sp.owner_team != 0 and sp.capture_team != 0:
+				sp.capture_team = 0
+				sp.capture_progress = 0.0
+			if sp.owner_team != 0:
+				sp.capture_progress += dt
+				if sp.capture_progress >= GameData.SPECIAL_CAPTURE_TIME:
+					sp.owner_team = 0
+					sp.capture_progress = 0.0
+					sp.refresh_visual()
+					battle_log.append({"time": sim_time, "text": "银溪城邦占领了%s" % GameData.SPECIAL_NAMES.get(sp.point_type, "")})
+					if battle_log.size() > 40:
+						battle_log.pop_front()
+		elif present_enemy > 0 and present_ally == 0:
+			if sp.owner_team != 1 and sp.capture_team != 1:
+				sp.capture_team = 1
+				sp.capture_progress = 0.0
+			if sp.owner_team != 1:
+				sp.capture_progress += dt
+				if sp.capture_progress >= GameData.SPECIAL_CAPTURE_TIME:
+					sp.owner_team = 1
+					sp.capture_progress = 0.0
+					sp.refresh_visual()
+					battle_log.append({"time": sim_time, "text": "黑棘城邦占领了%s" % GameData.SPECIAL_NAMES.get(sp.point_type, "")})
+					if battle_log.size() > 40:
+						battle_log.pop_front()
+		else:
+			if sp.capture_progress > 0.0:
+				sp.capture_progress = maxf(0.0, sp.capture_progress - dt * 0.5)
+		# Healing effect for the owner.
+		if sp.owner_team == 0 or sp.owner_team == 1:
+			if sp.point_type == GameData.SPECIAL_HEAL:
+				for u in units:
+					if u.alive and u.team == sp.owner_team and not u.is_creep:
+						if _dist_xz(u.get_horizontal_position(), sp.global_position) <= GameData.SPECIAL_EFFECT_RADIUS:
+							u.hp = minf(u.max_hp, u.hp + u.max_hp * 0.02 * dt)
+
+func _update_waves() -> void:
+	if wave_number == 0 and sim_time >= next_wave_time:
+		_spawn_wave()
+		return
+	if wave_number > 0 and sim_time >= next_wave_time:
+		_spawn_wave()
+
+func _wave_composition(n: int) -> Dictionary:
+	if n <= 1:
+		return {"melee": 3, "ranged": 3, "scout": 1, "air": 1}
+	if n == 2:
+		return {"melee": 4, "ranged": 4, "support": 1, "air": 2}
+	if n == 3:
+		return {"melee": 4, "ranged": 4, "siege": 1, "scout": 1, "support": 1, "air": 2}
+	if n == 4:
+		return {"melee": 5, "ranged": 5, "siege": 1, "scout": 1, "support": 1, "air": 2}
+	if n == 5:
+		return {"melee": 6, "ranged": 6, "siege": 2, "scout": 1, "support": 1, "air": 3}
+	return {"melee": 7, "ranged": 7, "siege": 2, "scout": 1, "support": 1, "air": 3}
+
+func _spawn_wave() -> void:
+	wave_number += 1
+	next_wave_time += WAVE_INTERVAL
+	first_wave_spawned = true
+	var comp := _wave_composition(wave_number)
+	var hq := get_primary_hq(1)
+	var base_pos := hq.global_position if hq != null else map_data.footprint_center("hq", MapData.S_ENEMY)
+	var base_cell := map_data.world_to_cell(base_pos)
+	var spawned: Array[Unit] = []
+	var idx := 0
+	for type in GameData.UNIT_ORDER:
+		var count := int(comp.get(type, 0))
+		for i in range(count):
+			if get_team_unit_count(1) >= GameData.UNIT_CAP:
+				break
+			var angle := float(idx) * 0.9
+			var ring := 5 + (idx % 3) * 2
+			var cell := base_cell + Vector2i(roundi(cos(angle) * ring * 0.6), roundi(sin(angle) * ring * 0.6))
+			cell = _find_open_cell(cell, 3, false)
+			if cell.x < 0:
+				continue
+			var w: Vector3 = map_data.cell_to_world(cell, true)
+			var u := spawn_unit(1, type, w, false)
+			if u != null:
+				spawned.append(u)
+				idx += 1
+	var target_hq := get_primary_hq(0)
+	if target_hq != null:
+		for u in spawned:
+			u.order_attack_move(target_hq.global_position)
+	wave_history.append({"wave": wave_number, "time": sim_time, "count": spawned.size(), "composition": comp})
+	battle_log.append({"time": sim_time, "text": "第 %d 波敌军出动（%d 个单位）" % [wave_number, spawned.size()]})
+	if battle_log.size() > 40:
+		battle_log.pop_front()
+	if ai != null:
+		ai.on_wave_started(wave_number, spawned)
+
+func _cleanup_dead() -> void:
+	if dead_queue.is_empty():
+		return
+	var dead := dead_queue.duplicate()
+	dead_queue.clear()
+	for e in dead:
+		if e is Building:
+			var b := e as Building
+			map_data.set_footprint(b.building_kind, b.top_left, 0)
+			buildings.erase(b)
+			if not b.alive:
+				b.queue_free()
+		elif e is Unit:
+			var u := e as Unit
+			units.erase(u)
+			u.queue_free()
+
+func _check_game_over() -> void:
+	if game_over:
+		return
+	var ally_hqs := get_team_hqs(0)
+	var enemy_hqs := get_team_hqs(1)
+	if enemy_hqs.is_empty():
+		game_over = true
+		running = false
+		result = "victory"
+		result_detail = "黑棘城邦的总部全部被摧毁。"
+		if ai != null:
+			ai.on_game_over(true)
+	elif ally_hqs.is_empty():
+		game_over = true
+		running = false
+		result = "defeat"
+		result_detail = "银溪城邦的总部全部被摧毁。"
+		if ai != null:
+			ai.on_game_over(false)
+
+func step_sim(dt: float) -> void:
+	if game_over:
+		return
+	sim_time += dt
+	_step_count += 1
+	_update_economy(dt)
+	_update_specials(dt)
+	for b in buildings.duplicate():
+		if b.alive:
+			b._process_step(dt)
+	for u in units.duplicate():
+		if u.alive:
+			u._process_step(dt)
+	_update_waves()
+	if ai != null:
+		ai.tick(dt)
+	_cleanup_dead()
+	_check_game_over()
+
+func _spawn_attack_visual(attacker: Entity, target: Entity, kind: String) -> void:
+	if not visual_enabled:
+		return
+	if kind == "mortar":
+		spawn_effect_line(attacker.global_position + Vector3(0, 1.0, 0), target.global_position + Vector3(0, 0.6, 0), Color(1.0, 0.6, 0.2), 0.28)
+	elif kind == "tower":
+		spawn_effect_line(attacker.global_position + Vector3(0, 4.0, 0), target.global_position + Vector3(0, 0.8, 0), Color(0.55, 0.9, 1.0), 0.14)
+	else:
+		spawn_effect_line(attacker.global_position + Vector3(0, 1.1, 0), target.global_position + Vector3(0, 0.7, 0), Color(1.0, 0.9, 0.5), 0.12)
+
+func spawn_effect_line(from: Vector3, to: Vector3, color: Color, duration: float = 0.15) -> void:
+	if not visual_enabled:
+		return
+	var delta := to - from
+	var length := delta.length()
+	if length < 0.01:
+		return
+	var m := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(0.12, 0.12, length)
+	m.mesh = box
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.emission_enabled = true
+	mat.emission = color * 1.2
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.material_override = mat
+	m.position = (from + to) * 0.5
+	var flat := Vector3(delta.x, 0.0, delta.z)
+	if flat.length() > 0.01:
+		var up := Vector3.UP
+		var dir := flat.normalized()
+		var right := dir.cross(up).normalized()
+		var basis := Basis(right, up, dir)
+		m.basis = basis
+	effects_root.add_child(m)
+	var t := create_tween()
+	t.tween_property(m, "scale", Vector3(0.01, 0.01, 1.0), duration)
+	t.tween_callback(m.queue_free)
+
+func _spawn_death_visual(entity: Entity) -> void:
+	if effects_root == null:
+		return
+	var m := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.8 if not entity.is_building() else 2.5
+	sphere.height = 1.6 if not entity.is_building() else 5.0
+	m.mesh = sphere
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.55, 0.2)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.35, 0.1) * 1.5
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.material_override = mat
+	m.position = entity.global_position + Vector3(0, 1.0, 0)
+	effects_root.add_child(m)
+	var t := create_tween()
+	t.tween_property(m, "scale", Vector3(3.0, 3.0, 3.0), 0.3)
+	t.parallel().tween_property(m, "transparency", 1.0, 0.3)
+	t.tween_callback(m.queue_free)
+
+func _add_ping_bar(root: Node3D, mat: Material, a: Vector2, b: Vector2, thickness: float) -> void:
+	var delta := b - a
+	var length := delta.length()
+	if length <= 0.001:
+		return
+	var mi := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(length, 0.2, thickness)
+	mi.mesh = box
+	mi.material_override = mat
+	mi.position = Vector3((a.x + b.x) * 0.5, 0.3, (a.y + b.y) * 0.5)
+	mi.rotation.y = -atan2(delta.y, delta.x)
+	root.add_child(mi)
+
+func _add_ping_dot(root: Node3D, mat: Material, radius: float, pos: Vector3) -> void:
+	var mi := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = radius
+	sphere.height = radius * 2.0
+	mi.mesh = sphere
+	mi.material_override = mat
+	mi.position = pos
+	root.add_child(mi)
+
+func _add_ping_ring(root: Node3D, mat: Material, inner: float, outer: float, pos: Vector3, scale_vec: Vector3) -> void:
+	var mi := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = inner
+	torus.outer_radius = outer
+	mi.mesh = torus
+	mi.material_override = mat
+	mi.position = pos
+	mi.scale = scale_vec
+	root.add_child(mi)
+
+func _add_ping_shape(root: Node3D, mat: Material, shape: String) -> void:
+	match shape:
+		"star":
+			for i in range(3):
+				var angle := PI * float(i) / 3.0
+				var v := Vector2(cos(angle), sin(angle)) * 3.8
+				_add_ping_bar(root, mat, -v, v, 0.34)
+			_add_ping_dot(root, mat, 0.62, Vector3(0, 0.45, 0))
+		"shield":
+			_add_ping_bar(root, mat, Vector2(-2.6, -2.7), Vector2(2.6, -2.7), 0.36)
+			_add_ping_bar(root, mat, Vector2(-2.6, -2.7), Vector2(-2.6, 0.2), 0.36)
+			_add_ping_bar(root, mat, Vector2(2.6, -2.7), Vector2(2.6, 0.2), 0.36)
+			_add_ping_bar(root, mat, Vector2(-2.6, 0.2), Vector2(0, 3.0), 0.36)
+			_add_ping_bar(root, mat, Vector2(2.6, 0.2), Vector2(0, 3.0), 0.36)
+			_add_ping_dot(root, mat, 0.55, Vector3(0, 0.45, 0))
+		"flag":
+			_add_ping_bar(root, mat, Vector2(0, -3.2), Vector2(0, 3.2), 0.36)
+			_add_ping_bar(root, mat, Vector2(0, -2.8), Vector2(2.7, -2.1), 0.34)
+			_add_ping_bar(root, mat, Vector2(2.7, -2.1), Vector2(0, -1.3), 0.34)
+		"chevron":
+			_add_ping_bar(root, mat, Vector2(-2.9, -2.9), Vector2(0, -0.3), 0.38)
+			_add_ping_bar(root, mat, Vector2(2.9, -2.9), Vector2(0, -0.3), 0.38)
+			_add_ping_bar(root, mat, Vector2(-2.9, -0.5), Vector2(0, 2.1), 0.38)
+			_add_ping_bar(root, mat, Vector2(2.9, -0.5), Vector2(0, 2.1), 0.38)
+		"eye":
+			_add_ping_ring(root, mat, 3.0, 3.4, Vector3(0, 0.15, 0), Vector3(1.0, 0.22, 0.55))
+			_add_ping_dot(root, mat, 0.8, Vector3(0, 0.5, 0))
+		"diamond":
+			_add_ping_bar(root, mat, Vector2(0, -3.9), Vector2(3.1, 0), 0.36)
+			_add_ping_bar(root, mat, Vector2(3.1, 0), Vector2(0, 3.9), 0.36)
+			_add_ping_bar(root, mat, Vector2(0, 3.9), Vector2(-3.1, 0), 0.36)
+			_add_ping_bar(root, mat, Vector2(-3.1, 0), Vector2(0, -3.9), 0.36)
+			_add_ping_dot(root, mat, 0.58, Vector3(0, 0.45, 0))
+		"gear":
+			_add_ping_ring(root, mat, 2.2, 2.55, Vector3(0, 0.15, 0), Vector3(1, 0.22, 1))
+			for i in range(8):
+				var angle := TAU * float(i) / 8.0
+				var p := Vector3(cos(angle), 0.0, sin(angle)) * 3.1
+				var mi := MeshInstance3D.new()
+				var box := BoxMesh.new()
+				box.size = Vector3(0.95, 0.2, 0.55)
+				mi.mesh = box
+				mi.material_override = mat
+				mi.position = Vector3(p.x, 0.3, p.z)
+				mi.rotation.y = -angle
+				root.add_child(mi)
+			_add_ping_dot(root, mat, 0.6, Vector3(0, 0.45, 0))
+		_:
+			_add_ping_bar(root, mat, Vector2(-4.0, 0), Vector2(4.0, 0), 0.34)
+			_add_ping_bar(root, mat, Vector2(0, -4.0), Vector2(0, 4.0), 0.34)
+			_add_ping_dot(root, mat, 0.62, Vector3(0, 0.45, 0))
+
+func spawn_ping_marker(id: int, pos: Vector3, color: Color, is_beam: bool = true, ping_type: String = "attack") -> void:
+	if not visual_enabled:
+		return
+	remove_ping_marker(id)
+	var root := Node3D.new()
+	root.position = Vector3(pos.x, map_data.height_at_world(pos) + 0.06, pos.z)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.emission_enabled = true
+	mat.emission = color * 1.5
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_add_ping_ring(root, mat, 4.35, 4.7, Vector3(0, 0.12, 0), Vector3(1, 0.2, 1))
+	var shape := "crosshair"
+	if GameData.PINGS.has(ping_type):
+		shape = String(GameData.PINGS[ping_type].get("shape", "crosshair"))
+	_add_ping_shape(root, mat, shape)
+	if is_beam:
+		var beam := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.12
+		cyl.bottom_radius = 0.35
+		cyl.height = 6.0
+		beam.mesh = cyl
+		beam.position.y = 3.1
+		beam.material_override = mat
+		root.add_child(beam)
+	effects_root.add_child(root)
+	ping_markers[id] = root
+
+func remove_ping_marker(id: int) -> void:
+	if ping_markers.has(id):
+		var node = ping_markers[id]
+		if is_instance_valid(node):
+			node.queue_free()
+		ping_markers.erase(id)
+
+func set_ping_color(id: int, color: Color) -> void:
+	if not ping_markers.has(id):
+		return
+	var root = ping_markers[id]
+	if not is_instance_valid(root):
+		return
+	for child in root.get_children():
+		if child is MeshInstance3D:
+			var mat := (child as MeshInstance3D).material_override as StandardMaterial3D
+			if mat != null:
+				mat.albedo_color = color
+				mat.emission = color * 1.5
+
+func player_ping(type: String, pos: Vector3) -> Dictionary:
+	if ai == null:
+		return {"ok": false}
+	return ai.receive_ping(type, pos)
+
+func cancel_ping(id: int) -> void:
+	if ai != null:
+		ai.cancel_ping(id)
+
+func toggle_pause() -> void:
+	paused = not paused
+
+func set_speed(value: float) -> void:
+	speed = value
+	paused = false
+
+func add_log(text: String) -> void:
+	battle_log.append({"time": sim_time, "text": text})
+	if battle_log.size() > 40:
+		battle_log.pop_front()

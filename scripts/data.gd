@@ -1,0 +1,195 @@
+class_name GameData
+extends RefCounted
+
+const TEAM_ALLY := 0
+const TEAM_ENEMY := 1
+const TEAM_NEUTRAL := 2
+
+const UNIT_CAP := 60
+const CELL_SIZE := 4.0
+const MAP_SIZE := 40
+const BASE_BUILD_RADIUS := 18.0
+const HQ_ABSORB_RADIUS := 20.0
+const START_RESOURCES := 400.0
+const FIRST_WAVE_TIME := 180.0
+const WAVE_INTERVAL := 120.0
+const ATTACK_POWER_RATIO := 1.2
+const RETREAT_POWER_RATIO := 0.8
+const START_ALLY_HQ_CELL := Vector2i(6, 33)
+const START_ENEMY_HQ_CELL := Vector2i(33, 6)
+
+const UNIT_ORDER: Array[String] = ["melee", "ranged", "siege", "scout", "support", "air"]
+
+const UNIT_RATIO := {
+	"melee": 3.0,
+	"ranged": 3.0,
+	"siege": 1.0,
+	"scout": 1.0,
+	"support": 1.0,
+	"air": 2.0,
+}
+
+# The values follow docs/design-v1.md. They are intentionally data-driven so a
+# future personality commander can start from the same roster with its own policy.
+const UNITS := {
+	"melee": {
+		"name": "城邦步兵", "short": "步兵", "role": "近战前排",
+		"hp": 420.0, "damage": 14.0, "interval": 1.2, "range": 1.2,
+		"cost": 90.0, "train_time": 14.0, "speed": 3.6,
+		"vision": 9.0, "aggro": 8.0, "radius": 1.05,
+		"flying": false, "can_attack_air": false, "projectile": "", "splash": 0.0,
+	},
+	"ranged": {
+		"name": "火铳手", "short": "火铳", "role": "远程持续输出",
+		"hp": 280.0, "damage": 20.0, "interval": 1.5, "range": 7.0,
+		"cost": 100.0, "train_time": 15.0, "speed": 3.4,
+		"vision": 10.0, "aggro": 9.0, "radius": 1.0,
+		"flying": false, "can_attack_air": true, "projectile": "bullet", "splash": 0.0,
+	},
+	"siege": {
+		"name": "迫击炮组", "short": "迫击炮", "role": "长射程范围攻城",
+		"hp": 260.0, "damage": 40.0, "interval": 3.0, "range": 12.0,
+		"cost": 150.0, "train_time": 22.0, "speed": 2.8,
+		"vision": 10.0, "aggro": 11.0, "radius": 1.2,
+		"flying": false, "can_attack_air": false, "projectile": "mortar", "splash": 3.0,
+	},
+	"scout": {
+		"name": "狼骑斥候", "short": "狼骑", "role": "高速侦察与骚扰",
+		"hp": 340.0, "damage": 16.0, "interval": 1.3, "range": 1.2,
+		"cost": 70.0, "train_time": 12.0, "speed": 5.6,
+		"vision": 13.0, "aggro": 7.0, "radius": 1.0,
+		"flying": false, "can_attack_air": false, "projectile": "", "splash": 0.0,
+	},
+	"support": {
+		"name": "随军祭司", "short": "祭司", "role": "自动治疗与减益",
+		"hp": 220.0, "damage": 8.0, "interval": 1.5, "range": 6.0,
+		"cost": 110.0, "train_time": 16.0, "speed": 3.2,
+		"vision": 10.0, "aggro": 8.0, "radius": 0.95,
+		"flying": false, "can_attack_air": false, "projectile": "holy", "splash": 0.0,
+		"heal": 55.0, "heal_range": 9.0, "heal_cooldown": 2.5,
+		"debuff": 0.20, "debuff_range": 8.0, "debuff_cooldown": 5.0, "debuff_duration": 4.0,
+	},
+	"air": {
+		"name": "双足飞龙", "short": "飞龙", "role": "空军",
+		"hp": 300.0, "damage": 22.0, "interval": 1.6, "range": 4.0,
+		"cost": 140.0, "train_time": 20.0, "speed": 4.8,
+		"vision": 11.0, "aggro": 9.0, "radius": 1.15,
+		"flying": true, "can_attack_air": true, "projectile": "bolt", "splash": 0.0,
+	},
+}
+
+const TOWER := {
+	"name": "防御塔", "hp": 650.0, "damage": 22.0, "interval": 1.2, "range": 9.0,
+	"cost": 130.0, "build_time": 30.0, "radius": 1.7,
+}
+
+const HQ := {
+	"name": "总部", "hp": 2000.0, "cost": 300.0, "build_time": 60.0, "radius": 3.4,
+	"damage": 16.0, "interval": 1.4, "range": 8.5,
+	"upgrade_costs": [150.0, 250.0, 400.0], "upgrade_time": 20.0,
+}
+
+const BARRACKS := {
+	"name": "兵营", "hp": 800.0, "cost": 140.0, "build_time": 30.0, "radius": 3.0,
+}
+
+# Footprints are expressed as cell offsets from the building's top-left cell.
+const FOOTPRINTS := {
+	"hq": [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)],
+	"barracks": [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)],
+	"tower": [Vector2i(0, 0)],
+}
+
+const PING_ORDER: Array[String] = ["attack", "all_in", "defend", "rally", "retreat", "scout", "expand", "production"]
+
+const PINGS := {
+	"attack": {"name": "进攻这里", "short": "进攻", "color": Color(1.0, 0.48, 0.22), "shape": "crosshair"},
+	"all_in": {"name": "全员进攻这里", "short": "全员", "color": Color(1.0, 0.22, 0.10), "shape": "star"},
+	"defend": {"name": "防守这里", "short": "防守", "color": Color(0.35, 0.78, 1.0), "shape": "shield"},
+	"rally": {"name": "到这里集结", "short": "集结", "color": Color(0.95, 0.88, 0.35), "shape": "flag"},
+	"retreat": {"name": "撤退", "short": "撤退", "color": Color(1.0, 0.32, 0.55), "shape": "chevron"},
+	"scout": {"name": "侦察这里", "short": "侦察", "color": Color(0.58, 0.95, 0.52), "shape": "eye"},
+	"expand": {"name": "到这里扩张", "short": "扩张", "color": Color(0.78, 0.55, 1.0), "shape": "diamond"},
+	"production": {"name": "补充产能", "short": "产能", "color": Color(0.95, 0.62, 0.78), "shape": "gear"},
+}
+
+const PING_PENDING_COLOR := Color(1.0, 1.0, 1.0)
+const PING_ACCEPTED_COLOR := Color(0.25, 1.0, 0.35)
+const PING_REJECTED_COLOR := Color(1.0, 0.18, 0.18)
+const AI_PING_COLOR := Color(0.10, 0.85, 1.0)
+
+const TEAM_COLORS := {
+	TEAM_ALLY: Color(0.22, 0.62, 1.0),
+	TEAM_ENEMY: Color(1.0, 0.30, 0.24),
+	TEAM_NEUTRAL: Color(0.62, 0.64, 0.58),
+}
+
+const TEAM_NAMES := {
+	TEAM_ALLY: "银溪城邦",
+	TEAM_ENEMY: "黑棘城邦",
+	TEAM_NEUTRAL: "中立",
+}
+
+const SPECIAL_HEAL := "heal"
+const SPECIAL_DEFENSE := "defense"
+const SPECIAL_NAMES := {
+	SPECIAL_HEAL: "治疗圣泉",
+	SPECIAL_DEFENSE: "防御圣坛",
+}
+const SPECIAL_RADIUS := 6.0
+const SPECIAL_EFFECT_RADIUS := 12.0
+const SPECIAL_CAPTURE_TIME := 5.0
+
+static func unit_stats(unit_type: String) -> Dictionary:
+	return UNITS.get(unit_type, {})
+
+static func unit_cost(unit_type: String) -> float:
+	return float(UNITS.get(unit_type, {}).get("cost", 0.0))
+
+static func team_color(team: int) -> Color:
+	return TEAM_COLORS.get(team, Color(0.8, 0.8, 0.8))
+
+static func team_name(team: int) -> String:
+	return TEAM_NAMES.get(team, "未知")
+
+static func unit_label(unit_type: String) -> String:
+	return String(UNITS.get(unit_type, {}).get("short", unit_type))
+
+static func ping_label(ping_type: String) -> String:
+	return String(PINGS.get(ping_type, {}).get("short", ping_type))
+
+static func ping_name(ping_type: String) -> String:
+	return String(PINGS.get(ping_type, {}).get("name", ping_type))
+
+static func format_time(seconds: float) -> String:
+	var s := int(max(0.0, seconds))
+	return "%02d:%02d" % [s / 60, s % 60]
+
+static func power_entries(entries: Array) -> Dictionary:
+	# Each entry needs hp, damage, interval, range.
+	var total_hp := 0.0
+	var total_dps := 0.0
+	var total_range := 0.0
+	var count := 0
+	for e in entries:
+		var hp := float(e.get("hp", 0.0))
+		if hp <= 0.0:
+			continue
+		var dmg := float(e.get("damage", 0.0))
+		var interval := maxf(0.001, float(e.get("interval", 1.0)))
+		var rng := float(e.get("range", 0.0))
+		total_hp += hp
+		total_dps += dmg / interval
+		total_range += rng
+		count += 1
+	if count == 0 or total_dps <= 0.0 or total_hp <= 0.0:
+		return {"hp": total_hp, "dps": total_dps, "avg_range": 0.0, "range_factor": 1.0, "power": 0.0}
+	var avg_range := total_range / float(count)
+	var factor := clampf(1.0 + 0.04 * (avg_range - 6.0), 0.8, 1.4)
+	return {
+		"hp": total_hp,
+		"dps": total_dps,
+		"avg_range": avg_range,
+		"range_factor": factor,
+		"power": sqrt(total_hp * total_dps) * factor,
+	}

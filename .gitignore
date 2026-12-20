@@ -1,0 +1,6 @@
+# Godot editor/import cache
+.godot/
+# Local portable toolchain and test scratch output
+.tools/
+# Local exports
+build/

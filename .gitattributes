@@ -1,0 +1,10 @@
+* text=auto
+*.gd text eol=lf
+*.tscn text eol=lf
+*.tres text eol=lf
+*.godot text eol=lf
+*.md text eol=lf
+*.bat text eol=crlf
+*.png binary
+*.otf binary
+*.uid text eol=lf

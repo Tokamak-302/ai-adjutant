@@ -1,0 +1,615 @@
+extends Node3D
+## Entry scene. Owns the world camera, the Game simulation node and the HUD.
+## The human has no own units: every world click is either a ping request or a camera action.
+
+const CAMERA_OFFSET := Vector3(-34.0, 62.0, 34.0)
+const CAMERA_DEFAULT_SIZE := 64.0
+const CAMERA_MIN_SIZE := 34.0
+const CAMERA_MAX_SIZE := 96.0
+const CAMERA_BOUND := 76.0
+const PAN_SPEED := 42.0
+const EDGE_PAN_MARGIN := 8.0
+const SELECT_DRAG_THRESHOLD := 6.0
+const SELECT_SCREEN_PADDING := 6.0
+
+var game: Game = null
+var camera: Camera3D = null
+var hud: HUD = null
+var camera_target: Vector3 = Vector3.ZERO
+
+var _selecting: bool = false
+var _select_start: Vector2 = Vector2.ZERO
+var _select_end: Vector2 = Vector2.ZERO
+var _shot_menu: bool = false
+
+var _help_paused_game: bool = false
+var _seed_arg: int = 0
+var _screenshot_path: String = ""
+var _screenshot_delay: float = 2.5
+var _screenshot_timer: float = 0.0
+var _screenshot_taken: bool = false
+var _shot_show_help: bool = false
+var _shot_show_dev: bool = false
+var _shot_ping_type: String = ""
+var _shot_ping_issued: bool = false
+var _shot_fast_forward: float = 0.0
+var _shot_result: String = ""
+var _shot_select: String = ""
+var _shot_cursor: String = ""
+var _shot_cursor_warped: bool = false
+
+func _ready() -> void:
+	randomize()
+	_parse_command_line()
+	_setup_environment()
+	_setup_camera()
+	hud = HUD.new()
+	hud.name = "HUD"
+	add_child(hud)
+	hud.ping_mode_changed.connect(_on_ping_mode_changed)
+	hud.start_requested.connect(_on_start_requested)
+	hud.restart_requested.connect(_on_restart_requested)
+	hud.quit_requested.connect(_on_quit_requested)
+	hud.help_toggled.connect(_on_help_toggled)
+	if hud.minimap != null:
+		hud.minimap.map_clicked.connect(_on_minimap_clicked)
+	if _should_auto_start():
+		_start_new_game(_seed_arg)
+		if _shot_fast_forward > 0.0:
+			_run_fast_forward(_shot_fast_forward)
+		if _shot_result != "":
+			hud.debug_preview_result(_shot_result == "win")
+		if _shot_show_dev:
+			hud.toggle_dev_panel()
+		if _shot_show_help:
+			hud.show_help()
+		if _shot_select != "":
+			_debug_select(_shot_select)
+		if _shot_cursor != "":
+			hud.select_ping_type(_shot_cursor)
+
+func _should_auto_start() -> bool:
+	if _shot_menu:
+		return false
+	return _screenshot_path != "" or _shot_fast_forward > 0.0 or _shot_result != "" or _shot_show_help or _shot_show_dev or _shot_ping_type != "" or _shot_cursor != ""
+
+func _on_start_requested() -> void:
+	if game == null:
+		_start_new_game(_seed_arg)
+
+func _parse_command_line() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--seed="):
+			_seed_arg = int(arg.trim_prefix("--seed="))
+		elif arg.begins_with("--screenshot="):
+			_screenshot_path = arg.trim_prefix("--screenshot=")
+		elif arg.begins_with("--shot-delay="):
+			_screenshot_delay = float(arg.trim_prefix("--shot-delay="))
+		elif arg == "--shot-dev":
+			_shot_show_dev = true
+		elif arg == "--shot-menu":
+			_shot_menu = true
+		elif arg == "--shot-help":
+			_shot_show_help = true
+		elif arg.begins_with("--shot-ping="):
+			_shot_ping_type = arg.trim_prefix("--shot-ping=")
+		elif arg.begins_with("--shot-fast-forward="):
+			_shot_fast_forward = float(arg.trim_prefix("--shot-fast-forward="))
+		elif arg.begins_with("--shot-result="):
+			_shot_result = arg.trim_prefix("--shot-result=")
+		elif arg.begins_with("--shot-select="):
+			_shot_select = arg.trim_prefix("--shot-select=")
+		elif arg.begins_with("--shot-cursor="):
+			_shot_cursor = arg.trim_prefix("--shot-cursor=")
+
+func _setup_environment() -> void:
+	var environment: Environment = Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color(0.030, 0.042, 0.060)
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color(0.62, 0.72, 0.88)
+	environment.ambient_light_energy = 0.62
+	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	var world_environment: WorldEnvironment = WorldEnvironment.new()
+	world_environment.environment = environment
+	add_child(world_environment)
+
+	var sun: DirectionalLight3D = DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-54.0, -38.0, 0.0)
+	sun.light_energy = 1.25
+	sun.light_color = Color(1.0, 0.95, 0.86)
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 240.0
+	sun.shadow_bias = 0.08
+	add_child(sun)
+
+func _setup_camera() -> void:
+	camera = Camera3D.new()
+	camera.name = "RtsCamera"
+	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	camera.size = CAMERA_DEFAULT_SIZE
+	camera.near = 0.5
+	camera.far = 360.0
+	camera.current = true
+	add_child(camera)
+
+# ---------------------------------------------------------------------------
+# Game lifecycle
+# ---------------------------------------------------------------------------
+
+func _pick_seed() -> int:
+	if _seed_arg > 0:
+		return _seed_arg
+	return randi_range(1000, 999999)
+
+func _start_new_game(seed_value: int = -1) -> void:
+	if _selecting:
+		_cancel_selection()
+	var old_game: Game = game
+	if old_game != null:
+		old_game.running = false
+		remove_child(old_game)
+		old_game.queue_free()
+	game = null
+	var actual_seed: int = seed_value if seed_value > 0 else _pick_seed()
+	var new_game: Game = Game.new()
+	new_game.name = "Game"
+	add_child(new_game)
+	new_game.start(actual_seed, true)
+	game = new_game
+	_help_paused_game = false
+	_reset_camera()
+	if hud != null:
+		hud.bind_game(game)
+		_cancel_selection()
+		_update_ping_cursor()
+		print("AI Adjutant ready. seed=%d" % actual_seed)
+
+func _reset_camera() -> void:
+	if game == null or game.map_data == null:
+		return
+	var ally_hq: Vector3 = game.get_primary_hq_position(0)
+	camera_target = Vector3(ally_hq.x * 0.75, 0.0, ally_hq.z * 0.75)
+	camera.size = CAMERA_DEFAULT_SIZE
+	_apply_camera_transform()
+
+## Debug-only fast-forward for screenshots; the normal game loop advances by delta.
+func _run_fast_forward(seconds: float) -> void:
+	if game == null:
+		return
+	var steps: int = int(ceil(seconds / Game.FIXED_DT))
+	for i in steps:
+		if game.game_over:
+			break
+		game.step_sim(Game.FIXED_DT)
+
+func _apply_camera_transform() -> void:
+	if camera == null:
+		return
+	camera.position = camera_target + CAMERA_OFFSET
+	camera.look_at(Vector3(camera_target.x, 0.0, camera_target.z), Vector3.UP)
+
+func _on_restart_requested() -> void:
+	_start_new_game(-1)
+
+func _on_quit_requested() -> void:
+	get_tree().quit()
+
+# ---------------------------------------------------------------------------
+# Input
+# ---------------------------------------------------------------------------
+
+func _unhandled_input(event: InputEvent) -> void:
+	if hud == null:
+		return
+	if event is InputEventKey:
+		_handle_key(event as InputEventKey)
+	elif event is InputEventMouseButton:
+		_handle_mouse_button(event as InputEventMouseButton)
+
+func _input(event: InputEvent) -> void:
+	if not _selecting:
+		return
+	if event is InputEventMouseMotion:
+		_select_end = (event as InputEventMouseMotion).position
+		var dragging: bool = _select_end.distance_to(_select_start) >= SELECT_DRAG_THRESHOLD
+		hud.set_selection_box(dragging, _select_start, _select_end)
+		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton:
+		var button: InputEventMouseButton = event as InputEventMouseButton
+		if button.button_index == MOUSE_BUTTON_LEFT and not button.pressed:
+			_select_end = button.position
+			_finish_selection(button.shift_pressed)
+			get_viewport().set_input_as_handled()
+
+func _handle_key(event: InputEventKey) -> void:
+	if not event.pressed or event.echo:
+		return
+	var code: int = event.keycode
+	if hud.is_help_open():
+		if code == KEY_ESCAPE or code == KEY_ENTER or code == KEY_SPACE or code == KEY_F1:
+			hud.close_help()
+			get_viewport().set_input_as_handled()
+		return
+	if hud.is_start_menu_open():
+		if code == KEY_ENTER or code == KEY_SPACE:
+			hud.request_start()
+			get_viewport().set_input_as_handled()
+		elif code == KEY_F1:
+			hud.show_help()
+			get_viewport().set_input_as_handled()
+		return
+	if game == null:
+		return
+	if hud.is_result_open():
+		if code == KEY_ENTER or code == KEY_R:
+			_on_restart_requested()
+			get_viewport().set_input_as_handled()
+		return
+	if code == KEY_F1:
+		hud.toggle_dev_panel()
+		get_viewport().set_input_as_handled()
+		return
+	if code == KEY_SPACE:
+		game.toggle_pause()
+		get_viewport().set_input_as_handled()
+		return
+	if code == KEY_ESCAPE:
+		if hud.get_pending_ping_type() != "":
+			hud.clear_pending_ping()
+			get_viewport().set_input_as_handled()
+		return
+	if code == KEY_H:
+		_focus_ally_base()
+		get_viewport().set_input_as_handled()
+		return
+	var ping_index: int = code - KEY_1
+	if ping_index >= 0 and ping_index < GameData.PING_ORDER.size():
+		var ping_type: String = GameData.PING_ORDER[ping_index]
+		if hud.get_pending_ping_type() == ping_type:
+			hud.clear_pending_ping()
+		else:
+			hud.select_ping_type(ping_type)
+		get_viewport().set_input_as_handled()
+
+func _handle_mouse_button(event: InputEventMouseButton) -> void:
+	if game == null or hud.is_modal_open():
+		return
+	if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+		camera.size = clampf(camera.size * 0.90, CAMERA_MIN_SIZE, CAMERA_MAX_SIZE)
+		get_viewport().set_input_as_handled()
+		return
+	if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
+		camera.size = clampf(camera.size * 1.10, CAMERA_MIN_SIZE, CAMERA_MAX_SIZE)
+		get_viewport().set_input_as_handled()
+		return
+	if not event.pressed:
+		return
+	if event.button_index == MOUSE_BUTTON_RIGHT:
+		if hud.get_pending_ping_type() != "":
+			hud.clear_pending_ping()
+			get_viewport().set_input_as_handled()
+			return
+		var ground: Vector3 = _screen_to_ground(event.position)
+		if _try_cancel_ping_at(ground):
+			get_viewport().set_input_as_handled()
+		return
+	if event.button_index == MOUSE_BUTTON_LEFT:
+		var pending_type: String = hud.get_pending_ping_type()
+		if pending_type != "":
+			var ground_pos: Vector3 = _screen_to_ground(event.position)
+			_place_player_ping(pending_type, ground_pos)
+			get_viewport().set_input_as_handled()
+			return
+		_selecting = true
+		_select_start = event.position
+		_select_end = event.position
+		get_viewport().set_input_as_handled()
+
+func _screen_to_ground(screen_pos: Vector2) -> Vector3:
+	if camera == null:
+		return Vector3(1.0e9, 0.0, 1.0e9)
+	var origin: Vector3 = camera.project_ray_origin(screen_pos)
+	var direction: Vector3 = camera.project_ray_normal(screen_pos)
+	if absf(direction.y) < 0.00001:
+		return Vector3(1.0e9, 0.0, 1.0e9)
+	var t: float = -origin.y / direction.y
+	if t <= 0.0:
+		return Vector3(1.0e9, 0.0, 1.0e9)
+	return origin + direction * t
+
+func _place_player_ping(ping_type: String, requested_pos: Vector3) -> void:
+	if game == null or game.map_data == null:
+		return
+	if requested_pos.x > 1.0e8:
+		return
+	var pos: Vector3 = requested_pos
+	pos.y = game.map_data.height_at_world(pos)
+	var cell: Vector2i = game.map_data.world_to_cell(pos)
+	if not game.map_data.in_bounds(cell):
+		hud.show_notice("目标点在战场地图之外", Color(1.0, 0.36, 0.32), 2.5)
+		return
+	var result: Dictionary = game.player_ping(ping_type, pos)
+	if bool(result.get("ok", false)):
+		hud.clear_pending_ping()
+	else:
+		hud.show_notice("指令发布失败，请稍后再试", Color(1.0, 0.36, 0.32), 2.5)
+
+func _try_cancel_ping_at(ground_pos: Vector3) -> bool:
+	if ground_pos.x > 1.0e8 or game == null or game.ai == null:
+		return false
+	var best_id: int = 0
+	var best_distance: float = 9.0 * (camera.size / CAMERA_DEFAULT_SIZE)
+	for ping in game.ai.get_ping_list():
+		var status: String = String(ping.get("status", ""))
+		if status != "pending" and status != "accepted":
+			continue
+		var ping_pos: Vector3 = ping.get("pos", Vector3.ZERO)
+		var distance: float = Vector2(ping_pos.x - ground_pos.x, ping_pos.z - ground_pos.z).length()
+		if distance < best_distance:
+			best_distance = distance
+			best_id = int(ping.get("id", 0))
+	if best_id == 0:
+		return false
+	game.cancel_ping(best_id)
+	hud.show_notice("已取消该指令", Color(0.62, 0.72, 0.83), 2.5)
+	return true
+
+func _focus_ally_base() -> void:
+	if game == null:
+		return
+	var pos: Vector3 = game.get_primary_hq_position(0)
+	camera_target = Vector3(clampf(pos.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(pos.z, -CAMERA_BOUND, CAMERA_BOUND))
+	_apply_camera_transform()
+
+func _on_ping_mode_changed(ping_type: String) -> void:
+	if ping_type != "":
+		if _selecting:
+			_cancel_selection()
+		hud.clear_selection()
+	_update_ping_cursor()
+
+func _update_ping_cursor() -> void:
+	if hud == null:
+		return
+	var pending_type: String = hud.get_pending_ping_type()
+	if pending_type != "" and not hud.is_modal_open():
+		var ping_color: Color = Color(GameData.PINGS.get(pending_type, {}).get("color", Color.WHITE))
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+		Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+		var ping_shape: String = String(GameData.PINGS.get(pending_type, {}).get("shape", "crosshair"))
+		hud.set_ping_cursor(ping_shape, ping_color)
+	else:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		hud.clear_ping_cursor()
+
+func _on_help_toggled(open: bool) -> void:
+	if open and _selecting:
+		_cancel_selection()
+	if game == null:
+		_update_ping_cursor()
+		return
+	if game.game_over:
+		_update_ping_cursor()
+		return
+	if open:
+		_help_paused_game = not game.paused
+		game.paused = true
+	elif _help_paused_game:
+		game.paused = false
+		_help_paused_game = false
+	_update_ping_cursor()
+
+func _on_minimap_clicked(world_pos: Vector3) -> void:
+	if hud == null or game == null or hud.is_modal_open():
+		return
+	var pending_type: String = hud.get_pending_ping_type()
+	if pending_type != "":
+		_place_player_ping(pending_type, world_pos)
+		return
+	camera_target = Vector3(clampf(world_pos.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(world_pos.z, -CAMERA_BOUND, CAMERA_BOUND))
+	_apply_camera_transform()
+
+# ---------------------------------------------------------------------------
+# Unit and building selection (information only, never orders)
+# ---------------------------------------------------------------------------
+
+func _cancel_selection() -> void:
+	_selecting = false
+	if hud != null:
+		hud.set_selection_box(false, Vector2.ZERO, Vector2.ZERO)
+
+## Debug-only helper for screenshots of the information panel.
+func _debug_select(mode: String) -> void:
+	var units: Array = []
+	var buildings: Array = []
+	for entry in _candidate_entities():
+		if entry is Unit:
+			units.append(entry)
+		else:
+			buildings.append(entry)
+	var picked: Array = []
+	match mode:
+		"unit":
+			if not units.is_empty():
+				picked.append(units[0])
+		"building":
+			if not buildings.is_empty():
+				picked.append(buildings[0])
+		"multi":
+			var count: int = mini(3, units.size())
+			for i in range(count):
+				picked.append(units[i])
+			if not buildings.is_empty():
+				picked.append(buildings[0])
+	if hud != null:
+		hud.set_selection(picked)
+
+func _finish_selection(additive: bool) -> void:
+	if not _selecting:
+		return
+	_selecting = false
+	if hud == null:
+		return
+	hud.set_selection_box(false, Vector2.ZERO, Vector2.ZERO)
+	var picked: Array = []
+	if _select_end.distance_to(_select_start) >= SELECT_DRAG_THRESHOLD:
+		var rect: Rect2 = Rect2(_select_start, _select_end - _select_start).abs()
+		picked = _entities_in_screen_rect(rect)
+	else:
+		var entity: Entity = _pick_entity_at(_select_end)
+		if entity != null:
+			picked.append(entity)
+	if additive:
+		var combined: Array = hud.get_selection_entities()
+		for entry in picked:
+			if not combined.has(entry):
+				combined.append(entry)
+		hud.set_selection(combined)
+	else:
+		hud.set_selection(picked)
+
+func _candidate_entities() -> Array:
+	var result: Array = []
+	if game == null:
+		return result
+	for entry in game.units:
+		var unit: Unit = entry
+		if is_instance_valid(unit) and unit.alive and unit.team == Game.AI_TEAM:
+			result.append(unit)
+	for entry in game.buildings:
+		var building: Building = entry
+		if is_instance_valid(building) and building.alive and building.team == Game.AI_TEAM:
+			result.append(building)
+	return result
+
+func _entity_screen_position(entity: Entity) -> Vector2:
+	return camera.unproject_position(entity.get_aim_position())
+
+func _entity_screen_radius(entity: Entity) -> float:
+	if camera == null:
+		return 12.0
+	var viewport_height: float = get_viewport().get_visible_rect().size.y
+	var pixels_per_unit: float = viewport_height / maxf(camera.size, 0.01)
+	return maxf(10.0, entity.radius * pixels_per_unit)
+
+func _pick_entity_at(screen_pos: Vector2) -> Entity:
+	if camera == null:
+		return null
+	var best: Entity = null
+	var best_score: float = INF
+	for entry in _candidate_entities():
+		var entity: Entity = entry
+		var distance: float = _entity_screen_position(entity).distance_to(screen_pos)
+		var radius: float = _entity_screen_radius(entity)
+		if distance <= radius + SELECT_SCREEN_PADDING:
+			var score: float = distance - radius
+			if score < best_score:
+				best_score = score
+				best = entity
+	return best
+
+func _entities_in_screen_rect(rect: Rect2) -> Array:
+	var result: Array = []
+	if camera == null:
+		return result
+	for entry in _candidate_entities():
+		var entity: Entity = entry
+		var center: Vector2 = _entity_screen_position(entity)
+		var radius: float = _entity_screen_radius(entity)
+		if rect.grow(radius).has_point(center):
+			result.append(entity)
+	return result
+
+# ---------------------------------------------------------------------------
+# Per-frame camera and debug screenshot support
+# ---------------------------------------------------------------------------
+
+func _process(delta: float) -> void:
+	if _selecting and hud != null and hud.is_modal_open():
+		_cancel_selection()
+	if hud != null and not hud.is_modal_open() and camera != null:
+		_process_camera_pan(delta)
+	if not _shot_ping_issued and _shot_ping_type != "" and game != null and game.sim_time >= 1.2:
+		_shot_ping_issued = true
+		_issue_debug_ping(_shot_ping_type)
+	if _shot_cursor != "" and not _shot_cursor_warped and game != null:
+		_shot_cursor_warped = true
+		var view_size: Vector2 = get_viewport().get_visible_rect().size
+		get_viewport().warp_mouse(Vector2(view_size.x * 0.5, view_size.y * 0.45))
+	if _screenshot_path != "" and not _screenshot_taken:
+		_screenshot_timer += delta
+		if _screenshot_timer >= _screenshot_delay:
+			_screenshot_taken = true
+			_capture_screenshot()
+
+func _process_camera_pan(delta: float) -> void:
+	var input_dir: Vector2 = Vector2.ZERO
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		input_dir.x -= 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		input_dir.x += 1.0
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		input_dir.y -= 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		input_dir.y += 1.0
+	if not _selecting and _screenshot_path == "":
+		input_dir += _edge_pan_direction()
+	if input_dir.length_squared() <= 0.0:
+		return
+	input_dir = input_dir.normalized()
+	var right: Vector3 = camera.global_transform.basis.x
+	right.y = 0.0
+	right = right.normalized()
+	var screen_up: Vector3 = -camera.global_transform.basis.z
+	screen_up.y = 0.0
+	screen_up = screen_up.normalized()
+	var pan_speed: float = PAN_SPEED * (camera.size / CAMERA_DEFAULT_SIZE)
+	camera_target += right * input_dir.x * pan_speed * delta
+	camera_target += screen_up * (-input_dir.y) * pan_speed * delta
+	camera_target.x = clampf(camera_target.x, -CAMERA_BOUND, CAMERA_BOUND)
+	camera_target.z = clampf(camera_target.z, -CAMERA_BOUND, CAMERA_BOUND)
+	camera_target.y = 0.0
+	_apply_camera_transform()
+
+func _edge_pan_direction() -> Vector2:
+	var viewport_size: Vector2 = get_viewport().get_visible_rect().size
+	if viewport_size.x <= 0.0 or viewport_size.y <= 0.0:
+		return Vector2.ZERO
+	var mouse_pos: Vector2 = get_viewport().get_mouse_position()
+	var direction: Vector2 = Vector2.ZERO
+	if mouse_pos.x <= EDGE_PAN_MARGIN:
+		direction.x -= 1.0
+	elif mouse_pos.x >= viewport_size.x - EDGE_PAN_MARGIN:
+		direction.x += 1.0
+	if mouse_pos.y <= EDGE_PAN_MARGIN:
+		direction.y -= 1.0
+	elif mouse_pos.y >= viewport_size.y - EDGE_PAN_MARGIN:
+		direction.y += 1.0
+	return direction
+
+func _issue_debug_ping(ping_type: String) -> void:
+	if game == null or game.map_data == null:
+		return
+	var pos: Vector3 = game.get_primary_hq_position(0)
+	match ping_type:
+		"scout":
+			pos = game.map_data.cell_to_world(Vector2i(20, 20), true)
+		"attack":
+			pos = game.get_primary_hq_position(1)
+		"expand":
+			if game.map_data.clusters.size() > 2:
+				var cluster: Dictionary = game.map_data.clusters[2]
+				var center_cell: Vector2i = cluster["center"]
+				pos = game.map_data.cell_to_world(center_cell, true)
+		"production":
+			pos = game.get_primary_hq_position(0)
+	_place_player_ping(ping_type, pos)
+
+func _capture_screenshot() -> void:
+	await RenderingServer.frame_post_draw
+	var image: Image = get_viewport().get_texture().get_image()
+	var error: int = image.save_png(_screenshot_path)
+	print("Screenshot saved: %s (error=%d)" % [_screenshot_path, error])
+	get_tree().quit()

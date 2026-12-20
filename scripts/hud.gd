@@ -1,0 +1,1596 @@
+class_name HUD
+extends CanvasLayer
+## All 2D interface: top status strip, minimap, ping toolbar, AI decision sidebar,
+## optional developer panel, subtitles/voice, help and result overlays.
+
+signal ping_mode_changed(ping_type: String)
+signal start_requested
+signal restart_requested
+signal quit_requested
+signal help_toggled(open: bool)
+
+const FONT_PATH := "res://assets/fonts/NotoSansSC-Regular.otf"
+const RTS_OVERLAY_SCRIPT := preload("res://scripts/rts_overlay.gd")
+
+const C_BG := Color(0.055, 0.070, 0.095, 0.94)
+const C_PANEL := Color(0.075, 0.100, 0.135, 0.93)
+const C_PANEL_DEEP := Color(0.050, 0.068, 0.092, 0.97)
+const C_CHIP := Color(0.095, 0.130, 0.175, 0.95)
+const C_BORDER := Color(0.28, 0.40, 0.52, 0.70)
+const C_LINE := Color(0.25, 0.34, 0.44, 0.55)
+const C_ACCENT := Color(0.38, 0.80, 1.00)
+const C_ACCENT_DARK := Color(0.12, 0.34, 0.48)
+const C_GOLD := Color(0.96, 0.80, 0.44)
+const C_TEXT := Color(0.90, 0.94, 0.98)
+const C_DIM := Color(0.62, 0.72, 0.83)
+const C_GREEN := Color(0.35, 0.95, 0.55)
+const C_RED := Color(1.00, 0.36, 0.32)
+const C_ALLY := Color(0.28, 0.64, 1.00)
+
+const PING_DESCRIPTIONS := {
+	"attack": "让集结点已编队的进攻编队攻向这里；后续兵力仍留在集结点。",
+	"all_in": "让进攻编队全员压上，之后生产的部队也加入这次进攻。",
+	"defend": "守住这片区域；基地附近会补防御塔，基地外可能取消进攻回防。",
+	"rally": "把集结点改到这里，部队会向此处靠拢并重新编队。",
+	"retreat": "让当前进攻编队按波次撤到指定位置，全员到达才算完成。",
+	"scout": "派狼骑斥候去这里侦察。",
+	"expand": "点击中立资源点附近，让 AI 新建一座总部。",
+	"production": "点击己方基地附近，让 AI 补建一座缺编兵营。",
+}
+
+var game: Game = null
+var ui_root: Control
+var ui_theme: Theme
+var minimap: Minimap = null
+
+var _bound_ai: AICommander = null
+var _voice_id: String = ""
+var _voice_enabled: bool = true
+var _voice_backend: String = "none"
+var _voice_process_id: int = -1
+var _utterance_id: int = 0
+var _voice_probe_pending: bool = false
+var _voice_probe_path: String = ""
+var _voice_probe_start_ms: int = 0
+var _voice_probe_timer: float = 0.0
+
+var _pending_ping_type: String = ""
+var _notice_text: String = ""
+var _notice_color: Color = C_TEXT
+var _notice_time_left: float = 0.0
+var _subtitle_time_left: float = 0.0
+var _result_shown: bool = false
+
+var _ping_status_cache: Dictionary = {}
+var _ping_chips_signature: String = "__unset__"
+var _transcript_signature: String = ""
+var _top_timer: float = 0.0
+var _side_timer: float = 0.0
+var _dev_timer: float = 0.0
+var _selection_timer: float = 0.0
+var _selection_entities: Array = []
+
+# Top strip
+var top_bar: PanelContainer
+var time_label: Label
+var resource_label: Label
+var army_label: Label
+var power_label: Label
+var wave_label: Label
+var pause_button: Button
+var speed_buttons: Dictionary = {}
+var speed_group: ButtonGroup
+
+# Bottom toolbar
+var status_label: Label
+var ping_buttons: Dictionary = {}
+
+# Sidebar
+var sidebar_panel: PanelContainer
+var voice_button: Button
+var goal_label: Label
+var build_note_label: Label
+var plan_label: Label
+var comp_label: Label
+var intel_label: Label
+var ping_box: VBoxContainer
+var transcript_box: VBoxContainer
+
+# Developer panel
+var dev_panel: PanelContainer
+var dev_label: Label
+
+# Subtitles
+var subtitle_panel: PanelContainer
+var subtitle_speaker: Label
+var subtitle_text: Label
+
+# Overlays
+var help_overlay: Control
+var result_overlay: Control
+var start_overlay: Control
+var result_title: Label
+var result_reason: Label
+var result_stats: Label
+var result_ai_line: Label
+
+# Selection info (read-only; never gives orders to the AI's units)
+var selection_panel: PanelContainer
+var selection_text: RichTextLabel
+var overlay_canvas: Control = null
+
+func _ready() -> void:
+	layer = 10
+	_build_theme()
+	ui_root = Control.new()
+	ui_root.name = "HUDRoot"
+	ui_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui_root.theme = ui_theme
+	add_child(ui_root)
+	ui_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_build_top_bar()
+	_build_minimap_panel()
+	_build_toolbar()
+	_build_sidebar()
+	_build_dev_panel()
+	_build_subtitle()
+	_build_help_overlay()
+	_build_result_overlay()
+	_build_start_overlay()
+	_build_selection_panel()
+	_build_overlay_canvas()
+	_detect_voice()
+	_update_voice_button()
+	_update_status_label()
+	set_process(true)
+
+func _build_theme() -> void:
+	ui_theme = Theme.new()
+	var loaded_font: Font = load(FONT_PATH) as Font
+	if loaded_font == null:
+		var system_font: SystemFont = SystemFont.new()
+		system_font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "sans-serif"])
+		system_font.allow_system_fallback = true
+		loaded_font = system_font
+	ui_theme.default_font = loaded_font
+	ui_theme.default_font_size = 16
+
+func _flat(bg: Color, border: Color = Color(0, 0, 0, 0), radius: int = 8, border_width: int = 1, pad_h: int = 12, pad_v: int = 8) -> StyleBoxFlat:
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(border_width)
+	style.set_corner_radius_all(radius)
+	style.content_margin_left = float(pad_h)
+	style.content_margin_right = float(pad_h)
+	style.content_margin_top = float(pad_v)
+	style.content_margin_bottom = float(pad_v)
+	return style
+
+func _apply_panel(panel: PanelContainer, bg: Color, border: Color, radius: int = 8, pad_h: int = 12, pad_v: int = 8) -> void:
+	panel.add_theme_stylebox_override("panel", _flat(bg, border, radius, 1, pad_h, pad_v))
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+
+func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> Label:
+	var label: Label = Label.new()
+	label.text = text
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", color)
+	if wrap:
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return label
+
+func _button(text: String, minimum: Vector2, font_size: int = 13, bg: Color = Color(0.10, 0.14, 0.19, 0.97), border: Color = C_BORDER) -> Button:
+	var button: Button = Button.new()
+	button.text = text
+	button.custom_minimum_size = minimum
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.add_theme_font_size_override("font_size", font_size)
+	button.add_theme_color_override("font_color", C_TEXT)
+	button.add_theme_color_override("font_hover_color", Color.WHITE)
+	button.add_theme_color_override("font_pressed_color", Color.WHITE)
+	button.add_theme_color_override("font_disabled_color", C_DIM)
+	button.add_theme_stylebox_override("normal", _flat(bg, border, 7, 1, 9, 5))
+	button.add_theme_stylebox_override("hover", _flat(bg.lightened(0.10), C_ACCENT, 7, 1, 9, 5))
+	button.add_theme_stylebox_override("pressed", _flat(C_ACCENT_DARK, C_ACCENT, 7, 1, 9, 5))
+	button.add_theme_stylebox_override("disabled", _flat(Color(0.09, 0.11, 0.14, 0.85), Color(0.23, 0.28, 0.34, 0.4), 7, 1, 9, 5))
+	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	return button
+
+func _full_rect(control: Control) -> void:
+	control.anchor_left = 0.0
+	control.anchor_top = 0.0
+	control.anchor_right = 1.0
+	control.anchor_bottom = 1.0
+	control.offset_left = 0.0
+	control.offset_top = 0.0
+	control.offset_right = 0.0
+	control.offset_bottom = 0.0
+
+func _separator() -> ColorRect:
+	var line: ColorRect = ColorRect.new()
+	line.color = C_LINE
+	line.custom_minimum_size = Vector2(0.0, 1.0)
+	line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return line
+
+func _section_heading(text: String) -> Label:
+	var heading: Label = _label(text, 13, C_ACCENT)
+	heading.add_theme_color_override("font_color", C_ACCENT)
+	return heading
+
+# ---------------------------------------------------------------------------
+# Top strip
+# ---------------------------------------------------------------------------
+
+func _build_top_bar() -> void:
+	top_bar = PanelContainer.new()
+	top_bar.name = "TopBar"
+	top_bar.anchor_left = 0.0
+	top_bar.anchor_top = 0.0
+	top_bar.anchor_right = 1.0
+	top_bar.anchor_bottom = 0.0
+	top_bar.offset_left = 0.0
+	top_bar.offset_top = 0.0
+	top_bar.offset_right = 0.0
+	top_bar.offset_bottom = 58.0
+	_apply_panel(top_bar, C_PANEL_DEEP, C_BORDER, 0, 14, 8)
+	ui_root.add_child(top_bar)
+
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	top_bar.add_child(row)
+
+	var title_box: VBoxContainer = VBoxContainer.new()
+	title_box.custom_minimum_size = Vector2(250.0, 0.0)
+	title_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	title_box.add_theme_constant_override("separation", 0)
+	var title: Label = _label("AI 副官", 21, C_GOLD)
+	var subtitle: Label = _label("你只下战略指令，不微操一兵一卒", 11, C_DIM)
+	title_box.add_child(title)
+	title_box.add_child(subtitle)
+	row.add_child(title_box)
+
+	time_label = _label("00:00", 15, C_DIM)
+	time_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	time_label.custom_minimum_size = Vector2(52.0, 0.0)
+	row.add_child(time_label)
+
+	resource_label = _label("资源 0", 14, C_GOLD)
+	resource_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	resource_label.custom_minimum_size = Vector2(142.0, 0.0)
+	row.add_child(resource_label)
+
+	army_label = _label("部队 0/60", 14, C_TEXT)
+	army_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	army_label.custom_minimum_size = Vector2(96.0, 0.0)
+	row.add_child(army_label)
+
+	power_label = _label("战力 0", 14, C_ALLY)
+	power_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	power_label.custom_minimum_size = Vector2(90.0, 0.0)
+	row.add_child(power_label)
+
+	wave_label = _label("首波 03:00", 14, C_TEXT)
+	wave_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	wave_label.custom_minimum_size = Vector2(154.0, 0.0)
+	row.add_child(wave_label)
+
+	var spacer: Control = Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(spacer)
+
+	pause_button = _button("暂停", Vector2(62.0, 32.0), 13)
+	pause_button.pressed.connect(_on_pause_pressed)
+	row.add_child(pause_button)
+
+	speed_group = ButtonGroup.new()
+	speed_group.allow_unpress = false
+	var speed_values: Array[float] = [1.0, 1.5, 2.0]
+	var speed_labels: Array[String] = ["1×", "1.5×", "2×"]
+	for i in range(speed_values.size()):
+		var value: float = speed_values[i]
+		var speed_button: Button = _button(speed_labels[i], Vector2(46.0, 32.0), 13)
+		speed_button.toggle_mode = true
+		speed_button.button_group = speed_group
+		speed_button.pressed.connect(_on_speed_pressed.bind(value))
+		speed_buttons[value] = speed_button
+		row.add_child(speed_button)
+
+	var new_button: Button = _button("新对局", Vector2(72.0, 32.0), 13, Color(0.15, 0.27, 0.36, 0.97), C_ACCENT)
+	new_button.pressed.connect(_on_restart_pressed)
+	row.add_child(new_button)
+
+	var help_button: Button = _button("帮助", Vector2(56.0, 32.0), 13)
+	help_button.pressed.connect(show_help)
+	row.add_child(help_button)
+
+# ---------------------------------------------------------------------------
+# Minimap
+# ---------------------------------------------------------------------------
+
+func _build_minimap_panel() -> void:
+	var panel: PanelContainer = PanelContainer.new()
+	panel.name = "MinimapPanel"
+	panel.anchor_left = 0.0
+	panel.anchor_top = 1.0
+	panel.anchor_right = 0.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = 16.0
+	panel.offset_top = -346.0
+	panel.offset_right = 324.0
+	panel.offset_bottom = -16.0
+	_apply_panel(panel, C_PANEL, C_BORDER, 10, 10, 8)
+	ui_root.add_child(panel)
+
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 4)
+	panel.add_child(column)
+	var header: HBoxContainer = HBoxContainer.new()
+	var title: Label = _label("战场小地图", 13, C_ACCENT)
+	var hint: Label = _label("左键移动镜头", 11, C_DIM)
+	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	header.add_child(title)
+	header.add_child(hint)
+	column.add_child(header)
+	minimap = Minimap.new()
+	minimap.custom_minimum_size = Vector2(288.0, 288.0)
+	minimap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	minimap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	minimap.name = "Minimap"
+	column.add_child(minimap)
+
+# ---------------------------------------------------------------------------
+# Ping toolbar
+# ---------------------------------------------------------------------------
+
+func _build_toolbar() -> void:
+	var panel: PanelContainer = PanelContainer.new()
+	panel.name = "PingToolbar"
+	panel.anchor_left = 0.5
+	panel.anchor_top = 1.0
+	panel.anchor_right = 0.5
+	panel.anchor_bottom = 1.0
+	panel.offset_left = -410.0
+	panel.offset_top = -138.0
+	panel.offset_right = 410.0
+	panel.offset_bottom = -16.0
+	_apply_panel(panel, C_PANEL_DEEP, C_BORDER, 10, 10, 8)
+	ui_root.add_child(panel)
+
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	panel.add_child(column)
+	status_label = _label("", 12, C_DIM, true)
+	status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	status_label.custom_minimum_size = Vector2(0.0, 20.0)
+	column.add_child(status_label)
+
+	var row: HBoxContainer = HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 5)
+	column.add_child(row)
+	for i in range(GameData.PING_ORDER.size()):
+		var ping_type: String = GameData.PING_ORDER[i]
+		var ping_def: Dictionary = GameData.PINGS[ping_type]
+		var ping_color: Color = Color(ping_def["color"])
+		var button: Button = _button("%d  %s" % [i + 1, String(ping_def["short"])], Vector2(92.0, 44.0), 14)
+		button.toggle_mode = true
+		button.tooltip_text = "%s\n%s\n快捷键：%d" % [String(ping_def["name"]), String(PING_DESCRIPTIONS.get(ping_type, "")), i + 1]
+		button.add_theme_color_override("font_color", ping_color.lightened(0.18))
+		button.add_theme_color_override("font_hover_color", Color.WHITE)
+		button.add_theme_color_override("font_pressed_color", Color.WHITE)
+		button.add_theme_stylebox_override("normal", _flat(Color(0.09, 0.12, 0.16, 0.97), ping_color.darkened(0.35), 7, 1, 9, 5))
+		button.add_theme_stylebox_override("hover", _flat(ping_color.darkened(0.62), ping_color, 7, 1, 9, 5))
+		button.add_theme_stylebox_override("pressed", _flat(ping_color.darkened(0.42), ping_color, 7, 2, 9, 5))
+		button.toggled.connect(_on_ping_button_toggled.bind(ping_type))
+		ping_buttons[ping_type] = button
+		row.add_child(button)
+
+# ---------------------------------------------------------------------------
+# AI sidebar
+# ---------------------------------------------------------------------------
+
+func _build_sidebar() -> void:
+	sidebar_panel = PanelContainer.new()
+	sidebar_panel.name = "AISidebar"
+	sidebar_panel.anchor_left = 1.0
+	sidebar_panel.anchor_top = 0.0
+	sidebar_panel.anchor_right = 1.0
+	sidebar_panel.anchor_bottom = 1.0
+	sidebar_panel.offset_left = -380.0
+	sidebar_panel.offset_top = 72.0
+	sidebar_panel.offset_right = -16.0
+	sidebar_panel.offset_bottom = -16.0
+	_apply_panel(sidebar_panel, C_PANEL, C_BORDER, 10, 14, 12)
+	ui_root.add_child(sidebar_panel)
+
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 7)
+	sidebar_panel.add_child(column)
+
+	var header: HBoxContainer = HBoxContainer.new()
+	header.add_theme_constant_override("separation", 8)
+	var title: Label = _label("AI 指挥席", 20, C_TEXT)
+	var team_tag: Label = _label("银溪城邦", 12, C_ACCENT)
+	team_tag.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	team_tag.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	voice_button = _button("语音 开", Vector2(78.0, 26.0), 12)
+	voice_button.toggle_mode = true
+	voice_button.button_pressed = true
+	voice_button.toggled.connect(_on_voice_toggled)
+	header.add_child(title)
+	header.add_child(team_tag)
+	header.add_child(voice_button)
+	column.add_child(header)
+
+	var tagline: Label = _label("你只给意图。运营、造兵、侦察、攻防与微操，我来。", 12, C_DIM, true)
+	column.add_child(tagline)
+
+	var goal_heading: Label = _section_heading("当前目标")
+	column.add_child(goal_heading)
+	goal_label = _label("等待对局开始…", 19, C_GOLD, true)
+	goal_label.custom_minimum_size = Vector2(0.0, 28.0)
+	column.add_child(goal_label)
+	build_note_label = _label("", 12, C_DIM, true)
+	column.add_child(build_note_label)
+	plan_label = _label("", 12, C_TEXT, true)
+	column.add_child(plan_label)
+
+	column.add_child(_separator())
+	column.add_child(_section_heading("部队与敌情"))
+	comp_label = _label("部队：—", 12, C_TEXT, true)
+	column.add_child(comp_label)
+	intel_label = _label("敌情：尚未侦察", 12, C_DIM, true)
+	column.add_child(intel_label)
+
+	column.add_child(_separator())
+	column.add_child(_section_heading("玩家指令"))
+	ping_box = VBoxContainer.new()
+	ping_box.add_theme_constant_override("separation", 5)
+	column.add_child(ping_box)
+
+	column.add_child(_separator())
+	column.add_child(_section_heading("AI 语音记录"))
+	var scroll: ScrollContainer = ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	column.add_child(scroll)
+	var content: VBoxContainer = VBoxContainer.new()
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_theme_constant_override("separation", 6)
+	scroll.add_child(content)
+	transcript_box = VBoxContainer.new()
+	transcript_box.add_theme_constant_override("separation", 5)
+	transcript_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_child(transcript_box)
+
+# ---------------------------------------------------------------------------
+# Developer panel
+# ---------------------------------------------------------------------------
+
+func _build_dev_panel() -> void:
+	dev_panel = PanelContainer.new()
+	dev_panel.name = "DeveloperPanel"
+	dev_panel.anchor_left = 0.0
+	dev_panel.anchor_top = 0.0
+	dev_panel.anchor_right = 0.0
+	dev_panel.anchor_bottom = 0.0
+	dev_panel.offset_left = 16.0
+	dev_panel.offset_top = 72.0
+	dev_panel.offset_right = 366.0
+	dev_panel.offset_bottom = 540.0
+	_apply_panel(dev_panel, Color(0.035, 0.050, 0.070, 0.95), Color(0.42, 0.52, 0.64, 0.8), 10, 12, 10)
+	dev_panel.visible = false
+	ui_root.add_child(dev_panel)
+
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	dev_panel.add_child(column)
+	var title_row: HBoxContainer = HBoxContainer.new()
+	var title: Label = _label("开发者面板", 15, C_GOLD)
+	var hint: Label = _label("F1 关闭", 11, C_DIM)
+	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	title_row.add_child(title)
+	title_row.add_child(hint)
+	column.add_child(title_row)
+	var scroll: ScrollContainer = ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	column.add_child(scroll)
+	dev_label = _label("", 12, C_TEXT, true)
+	dev_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dev_label.add_theme_color_override("font_color", Color(0.80, 0.87, 0.94))
+	scroll.add_child(dev_label)
+
+# ---------------------------------------------------------------------------
+# Subtitles
+# ---------------------------------------------------------------------------
+
+func _build_subtitle() -> void:
+	subtitle_panel = PanelContainer.new()
+	subtitle_panel.name = "Subtitle"
+	subtitle_panel.anchor_left = 0.5
+	subtitle_panel.anchor_top = 0.0
+	subtitle_panel.anchor_right = 0.5
+	subtitle_panel.anchor_bottom = 0.0
+	subtitle_panel.offset_left = -420.0
+	subtitle_panel.offset_top = 72.0
+	subtitle_panel.offset_right = 420.0
+	subtitle_panel.offset_bottom = 142.0
+	_apply_panel(subtitle_panel, Color(0.035, 0.050, 0.070, 0.94), C_ACCENT, 9, 14, 10)
+	subtitle_panel.visible = false
+	ui_root.add_child(subtitle_panel)
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	subtitle_panel.add_child(row)
+	subtitle_speaker = _label("AI 副官", 13, C_ACCENT)
+	subtitle_speaker.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	row.add_child(subtitle_speaker)
+	subtitle_text = _label("", 16, C_TEXT, true)
+	subtitle_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(subtitle_text)
+
+# ---------------------------------------------------------------------------
+# Help overlay
+# ---------------------------------------------------------------------------
+
+func _build_help_overlay() -> void:
+	help_overlay = Control.new()
+	help_overlay.name = "HelpOverlay"
+	help_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	help_overlay.visible = false
+	ui_root.add_child(help_overlay)
+	_full_rect(help_overlay)
+	var dim: ColorRect = ColorRect.new()
+	dim.color = Color(0.0, 0.0, 0.0, 0.62)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	help_overlay.add_child(dim)
+	_full_rect(dim)
+	var center: CenterContainer = CenterContainer.new()
+	help_overlay.add_child(center)
+	_full_rect(center)
+	var panel: PanelContainer = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(860.0, 0.0)
+	_apply_panel(panel, Color(0.055, 0.075, 0.100, 0.98), C_ACCENT, 12, 28, 24)
+	center.add_child(panel)
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 12)
+	panel.add_child(column)
+	var title: Label = _label("如何指挥你的 AI 盟友", 28, C_GOLD)
+	column.add_child(title)
+	var body: RichTextLabel = RichTextLabel.new()
+	body.bbcode_enabled = true
+	body.fit_content = true
+	body.scroll_active = false
+	body.custom_minimum_size = Vector2(800.0, 0.0)
+	body.add_theme_font_size_override("normal_font_size", 15)
+	body.add_theme_font_size_override("bold_font_size", 15)
+	body.add_theme_color_override("default_color", C_TEXT)
+	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。\n[color=#ffd27a]进攻[/color] 已编队部队攻向这里　[color=#ff9a6a]全员[/color] 后续兵力也加入　[color=#7fd6ff]防守[/color] 守住这片区域\n[color=#ffe36a]集结[/color] 改变集结点　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：只有集结点已编队的部队会出发；后续兵力留在集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。基地外的防守指令可能让 AI 取消进攻回防，也可能因为离进攻点更近而被拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择 AI 盟友的单位或建筑（不影响微操）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方全部总部被毁。\n敌军首波在 03:00 出动，之后每 2 分钟一波。[/color]"
+	column.add_child(body)
+	var button_row: HBoxContainer = HBoxContainer.new()
+	button_row.alignment = BoxContainer.ALIGNMENT_END
+	var close_button: Button = _button("开始指挥", Vector2(140.0, 40.0), 15, C_ACCENT_DARK, C_ACCENT)
+	close_button.pressed.connect(close_help)
+	button_row.add_child(close_button)
+	column.add_child(button_row)
+
+# ---------------------------------------------------------------------------
+# Result overlay
+# ---------------------------------------------------------------------------
+
+func _build_result_overlay() -> void:
+	result_overlay = Control.new()
+	result_overlay.name = "ResultOverlay"
+	result_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	result_overlay.visible = false
+	ui_root.add_child(result_overlay)
+	_full_rect(result_overlay)
+	var dim: ColorRect = ColorRect.new()
+	dim.color = Color(0.01, 0.02, 0.03, 0.72)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	result_overlay.add_child(dim)
+	_full_rect(dim)
+	var center: CenterContainer = CenterContainer.new()
+	result_overlay.add_child(center)
+	_full_rect(center)
+	var panel: PanelContainer = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(700.0, 0.0)
+	_apply_panel(panel, Color(0.055, 0.075, 0.100, 0.98), C_BORDER, 12, 30, 26)
+	center.add_child(panel)
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	panel.add_child(column)
+	result_title = _label("胜利", 52, C_GOLD)
+	result_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(result_title)
+	result_reason = _label("", 18, C_TEXT, true)
+	result_reason.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(result_reason)
+	result_stats = _label("", 14, C_DIM, true)
+	result_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(result_stats)
+	result_ai_line = _label("", 15, C_ACCENT, true)
+	result_ai_line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(result_ai_line)
+	var button_row: HBoxContainer = HBoxContainer.new()
+	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	button_row.add_theme_constant_override("separation", 14)
+	var again_button: Button = _button("再战一局", Vector2(150.0, 42.0), 15, C_ACCENT_DARK, C_ACCENT)
+	again_button.pressed.connect(_on_result_restart_pressed)
+	var quit_button: Button = _button("退出演示", Vector2(130.0, 42.0), 15)
+	quit_button.pressed.connect(_on_result_quit_pressed)
+	button_row.add_child(again_button)
+	button_row.add_child(quit_button)
+	column.add_child(button_row)
+
+# ---------------------------------------------------------------------------
+# Start overlay
+# ---------------------------------------------------------------------------
+
+func _build_start_overlay() -> void:
+	start_overlay = Control.new()
+	start_overlay.name = "StartOverlay"
+	start_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	start_overlay.visible = true
+	ui_root.add_child(start_overlay)
+	_full_rect(start_overlay)
+	var dim: ColorRect = ColorRect.new()
+	dim.color = Color(0.012, 0.020, 0.032, 0.94)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	start_overlay.add_child(dim)
+	_full_rect(dim)
+	var center: CenterContainer = CenterContainer.new()
+	start_overlay.add_child(center)
+	_full_rect(center)
+	var panel: PanelContainer = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(880.0, 0.0)
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_apply_panel(panel, Color(0.045, 0.062, 0.086, 0.985), C_ACCENT, 14, 36, 30)
+	center.add_child(panel)
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 12)
+	panel.add_child(column)
+
+	var overline: Label = _label("2.5D RTS  ·  AI 盟友指挥官演示", 13, C_ACCENT)
+	column.add_child(overline)
+	var title: Label = _label("AI 副官", 58, C_GOLD)
+	column.add_child(title)
+	var subtitle: Label = _label("你只给意图，运营、造兵与微操交给 AI", 20, C_TEXT)
+	column.add_child(subtitle)
+
+	var intro: RichTextLabel = RichTextLabel.new()
+	intro.bbcode_enabled = true
+	intro.fit_content = true
+	intro.scroll_active = false
+	intro.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	intro.add_theme_font_size_override("normal_font_size", 15)
+	intro.add_theme_color_override("default_color", C_TEXT)
+	intro.text = "[color=#9fb3c8]你没有自己的基地和部队，也不能直接微操。[/color]\n[color=#dce7f2]你是战略指挥官：用 8 种战略指令改变 AI 盟友的计划。它会自行运营、造兵、侦察、攻防、回防和换家，并在右侧告诉你为什么听、为什么拒绝。[/color]\n[color=#f2cc70]一局约 10–20 分钟 · 敌军首波在 03:00 出动，之后每 2 分钟一波 · 摧毁敌方全部总部获胜。[/color]"
+	column.add_child(intro)
+
+	var grid: GridContainer = GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 12)
+	column.add_child(grid)
+	var cards: Array[Array] = [
+		["8 种战略指令", "进攻 · 全员 · 防守 · 集结 · 撤退 · 侦察 · 扩张 · 产能\n左键地图落点，右键取消；指令会显示接受或拒绝理由。"],
+		["编队波次", "进攻和撤退按已编队部队执行；全员进攻会让后续生产的部队也加入进攻编队。"],
+		["AI 自主运营", "经济、造兵、侦察、攻防、回防、换家与特殊点全部自行决策，人类不能直接微操。"],
+		["读图与选中", "左键点选或拖框查看 AI 盟友的单位和建筑；不影响 AI。WASD、屏幕边缘、滚轮可移动镜头。"],
+	]
+	for card_data in cards:
+		var card: PanelContainer = PanelContainer.new()
+		card.custom_minimum_size = Vector2(388.0, 0.0)
+		_apply_panel(card, C_CHIP, C_LINE, 9, 16, 11)
+		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var card_column: VBoxContainer = VBoxContainer.new()
+		card_column.add_theme_constant_override("separation", 3)
+		card.add_child(card_column)
+		var card_title: Label = _label(String(card_data[0]), 14, C_GOLD)
+		card_column.add_child(card_title)
+		var card_body: Label = _label(String(card_data[1]), 12, C_DIM, true)
+		card_column.add_child(card_body)
+		grid.add_child(card)
+	column.add_child(_separator())
+
+	var button_row: HBoxContainer = HBoxContainer.new()
+	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	button_row.add_theme_constant_override("separation", 14)
+	var start_button: Button = _button("开 始 指 挥", Vector2(220.0, 50.0), 19, C_ACCENT_DARK, C_ACCENT)
+	start_button.pressed.connect(_on_start_pressed)
+	var help_button: Button = _button("查看操作说明", Vector2(170.0, 50.0), 15)
+	help_button.pressed.connect(show_help)
+	button_row.add_child(start_button)
+	button_row.add_child(help_button)
+	column.add_child(button_row)
+	var footer: Label = _label("按 Enter 或 空格 开始 · 你的点击只会成为战略指令，不会直接操纵 AI 的部队", 12, C_DIM)
+	footer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(footer)
+
+# ---------------------------------------------------------------------------
+# Selection panel and screen-space overlay
+# ---------------------------------------------------------------------------
+
+func _build_selection_panel() -> void:
+	selection_panel = PanelContainer.new()
+	selection_panel.name = "SelectionPanel"
+	selection_panel.anchor_left = 0.5
+	selection_panel.anchor_top = 1.0
+	selection_panel.anchor_right = 0.5
+	selection_panel.anchor_bottom = 1.0
+	selection_panel.offset_left = -340.0
+	selection_panel.offset_top = -272.0
+	selection_panel.offset_right = 340.0
+	selection_panel.offset_bottom = -148.0
+	_apply_panel(selection_panel, C_PANEL_DEEP, C_ACCENT, 10, 14, 10)
+	selection_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	selection_panel.visible = false
+	ui_root.add_child(selection_panel)
+	selection_text = RichTextLabel.new()
+	selection_text.bbcode_enabled = true
+	selection_text.fit_content = false
+	selection_text.scroll_active = false
+	selection_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	selection_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	selection_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	selection_text.add_theme_font_size_override("normal_font_size", 13)
+	selection_text.add_theme_font_size_override("bold_font_size", 13)
+	selection_text.add_theme_color_override("default_color", C_TEXT)
+	selection_panel.add_child(selection_text)
+
+func _build_overlay_canvas() -> void:
+	overlay_canvas = RTS_OVERLAY_SCRIPT.new()
+	overlay_canvas.name = "RTSOverlay"
+	ui_root.add_child(overlay_canvas)
+
+func set_ping_cursor(ping_type: String, color: Color) -> void:
+	if overlay_canvas != null:
+		overlay_canvas.call("set_ping_cursor", ping_type, color)
+
+func clear_ping_cursor() -> void:
+	if overlay_canvas != null:
+		overlay_canvas.call("clear_ping_cursor")
+
+func set_selection_box(active: bool, start: Vector2, end: Vector2) -> void:
+	if overlay_canvas != null:
+		overlay_canvas.call("set_selection_box", active, start, end)
+
+func set_selection(entities: Array) -> void:
+	var valid: Array = []
+	for entry in entities:
+		if is_instance_valid(entry) and bool(entry.get("alive")):
+			valid.append(entry)
+	_selection_entities = valid
+	if selection_panel == null:
+		return
+	selection_panel.visible = not valid.is_empty()
+	if valid.is_empty():
+		selection_text.text = ""
+		return
+	selection_text.text = _selection_bbcode(valid)
+
+func clear_selection() -> void:
+	set_selection([])
+
+func get_selection_entities() -> Array:
+	return _selection_entities.duplicate()
+
+func _refresh_selection() -> void:
+	if _selection_entities.is_empty():
+		return
+	var valid: Array = []
+	for entry in _selection_entities:
+		if is_instance_valid(entry) and bool(entry.get("alive")):
+			valid.append(entry)
+	if valid.size() != _selection_entities.size():
+		set_selection(valid)
+	elif selection_panel.visible:
+		selection_text.text = _selection_bbcode(valid)
+
+func _selection_bbcode(entities: Array) -> String:
+	if entities.size() == 1:
+		var single: Entity = entities[0] as Entity
+		if single is Unit:
+			return _unit_bbcode(single as Unit)
+		if single is Building:
+			return _building_bbcode(single as Building)
+		return ""
+	var unit_counts: Dictionary = {}
+	var building_counts: Dictionary = {}
+	var total_hp: float = 0.0
+	var total_max_hp: float = 0.0
+	for entry in entities:
+		var entity: Entity = entry as Entity
+		if entity == null:
+			continue
+		total_hp += entity.hp
+		total_max_hp += entity.max_hp
+		if entity is Unit:
+			var unit: Unit = entity as Unit
+			unit_counts[unit.entity_label] = int(unit_counts.get(unit.entity_label, 0)) + 1
+		elif entity is Building:
+			var building: Building = entity as Building
+			var key: String = building.entity_label
+			if building.building_kind == "hq" and building.upgrade_level > 0:
+				key += " Lv.%d" % building.upgrade_level
+			building_counts[key] = int(building_counts.get(key, 0)) + 1
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append("[font_size=15][b]已选中 %d 个目标[/b][/font_size]  [color=#9fb3c8]生命 %d/%d[/color]" % [entities.size(), int(total_hp), int(total_max_hp)])
+	if not unit_counts.is_empty():
+		var unit_parts: PackedStringArray = PackedStringArray()
+		for key in unit_counts.keys():
+			unit_parts.append("%s ×%d" % [String(key), int(unit_counts[key])])
+		lines.append("[color=#62ccff]部队[/color] " + "  ".join(unit_parts))
+	if not building_counts.is_empty():
+		var building_parts: PackedStringArray = PackedStringArray()
+		for key in building_counts.keys():
+			building_parts.append("%s ×%d" % [String(key), int(building_counts[key])])
+		lines.append("[color=#62ccff]建筑[/color] " + "  ".join(building_parts))
+	return "\n".join(lines)
+
+func _unit_bbcode(unit: Unit) -> String:
+	var role: String = String(unit.stats.get("role", ""))
+	var head: String = "[font_size=15][b]%s[/b][/font_size]  [color=#9fb3c8]%s · %s[/color]" % [unit.entity_label, GameData.team_name(unit.team), role]
+	var stats_line: String = "[color=#9fb3c8]生命[/color] %d/%d   [color=#9fb3c8]攻击[/color] %.0f / %.1fs   [color=#9fb3c8]射程[/color] %.1f   [color=#9fb3c8]移速[/color] %.1f   [color=#9fb3c8]视野[/color] %.0f" % [int(unit.hp), int(unit.max_hp), unit.atk_damage, unit.atk_interval, unit.atk_range, unit.speed, unit.vision]
+	var state_parts: PackedStringArray = PackedStringArray()
+	state_parts.append("状态：" + _unit_mode_label(unit.order_mode))
+	state_parts.append("可对空" if unit.can_attack_air else "不可对空")
+	if unit.flying:
+		state_parts.append("空中单位")
+	if unit.team == 0 and game != null and game.ai != null:
+		if game.ai.squad_ids.has(unit.get_instance_id()):
+			state_parts.append("进攻编队")
+		elif game.ai.squad_state != "idle":
+			state_parts.append("预备队")
+	var state_line: String = "[color=#9fb3c8]" + " · ".join(state_parts) + "[/color]"
+	var support_line: String = ""
+	if unit.stats.has("heal"):
+		support_line = "\n[color=#e8b4ff]自动治疗[/color] %.0f / 次（范围 %.1f）   [color=#e8b4ff]自动减益[/color] %.0f%%（范围 %.1f）" % [float(unit.stats.get("heal", 0.0)), float(unit.stats.get("heal_range", 0.0)), float(unit.stats.get("debuff", 0.0)) * 100.0, float(unit.stats.get("debuff_range", 0.0))]
+	var result: String = head + "\n" + stats_line + "\n" + state_line
+	if support_line != "":
+		result += support_line
+	return result
+
+func _building_bbcode(building: Building) -> String:
+	var kind_text: String = String({"hq": "总部", "barracks": "兵营", "tower": "防御塔"}.get(building.building_kind, building.building_kind))
+	var head: String = "[font_size=15][b]%s[/b][/font_size]  [color=#9fb3c8]%s · %s[/color]" % [building.entity_label, GameData.team_name(building.team), kind_text]
+	var stats_line: String = "[color=#9fb3c8]生命[/color] %d/%d" % [int(building.hp), int(building.max_hp)]
+	if building.atk_damage > 0.0:
+		stats_line += "   [color=#9fb3c8]攻击[/color] %.0f / %.1fs   [color=#9fb3c8]射程[/color] %.1f" % [building.atk_damage, building.atk_interval, building.atk_range]
+	var state_parts: PackedStringArray = PackedStringArray()
+	if building.constructing:
+		state_parts.append("建造中 %d%%" % int(building.build_progress * 100.0))
+	elif building.upgrading:
+		state_parts.append("升级中")
+	elif building.building_kind == "barracks":
+		if building.queue_units.is_empty():
+			state_parts.append("生产空闲")
+		else:
+			var queue_parts: PackedStringArray = PackedStringArray()
+			for queued in building.queue_units:
+				queue_parts.append(GameData.unit_label(String(queued)))
+			state_parts.append("生产队列 %d（%s）" % [building.queue_units.size(), " → ".join(queue_parts)])
+	else:
+		state_parts.append("运转中")
+	if building.building_kind == "hq":
+		state_parts.append("等级 Lv.%d" % building.upgrade_level)
+	var state_line: String = "[color=#9fb3c8]" + " · ".join(state_parts) + "[/color]"
+	return head + "\n" + stats_line + "\n" + state_line
+
+func _unit_mode_label(mode: String) -> String:
+	match mode:
+		"idle":
+			return "待命"
+		"move":
+			return "移动"
+		"attack_move":
+			return "攻击移动"
+		"scout":
+			return "侦察"
+		"retreat":
+			return "撤退"
+		"hold":
+			return "驻守"
+		"attack_target":
+			return "交战"
+	return mode
+
+# ---------------------------------------------------------------------------
+# Binding and lifecycle
+# ---------------------------------------------------------------------------
+
+func bind_game(p_game: Game) -> void:
+	if _bound_ai != null and _bound_ai.ai_event.is_connected(_on_ai_event):
+		_bound_ai.ai_event.disconnect(_on_ai_event)
+	game = p_game
+	_bound_ai = null
+	if game != null and game.ai != null:
+		_bound_ai = game.ai
+		_bound_ai.ai_event.connect(_on_ai_event)
+	if minimap != null:
+		minimap.bind_game(game)
+	_ping_status_cache.clear()
+	_ping_chips_signature = "__unset__"
+	_transcript_signature = "__unset__"
+	_result_shown = false
+	result_overlay.visible = false
+	help_overlay.visible = false
+	start_overlay.visible = false
+	clear_selection()
+	_selection_timer = 0.25
+	_notice_text = ""
+	_notice_time_left = 0.0
+	_subtitle_time_left = 0.0
+	subtitle_panel.visible = false
+	_set_pending_internal("", false)
+	_stop_voice()
+	_refresh_top()
+	_refresh_side()
+	call_deferred("_intro_dialogue")
+
+func _intro_dialogue() -> void:
+	if game == null or game.game_over:
+		return
+	show_subtitle("AI 副官已就位。你只给意图，运营、造兵和微操交给我。", "confident")
+	_speak("AI 副官已就位。你只给意图，运营、造兵和微操交给我。", "confident")
+
+func _process(delta: float) -> void:
+	if _voice_probe_pending:
+		_update_voice_probe(delta)
+	if game == null:
+		return
+	_top_timer -= delta
+	if _top_timer <= 0.0:
+		_top_timer = 0.1
+		_refresh_top()
+	_side_timer -= delta
+	if _side_timer <= 0.0:
+		_side_timer = 0.2
+		_refresh_side()
+	if dev_panel.visible:
+		_dev_timer -= delta
+		if _dev_timer <= 0.0:
+			_dev_timer = 0.25
+			_refresh_dev()
+	_notice_time_left = maxf(0.0, _notice_time_left - delta)
+	if _notice_time_left <= 0.0 and _notice_text != "":
+		_notice_text = ""
+		_update_status_label()
+	_selection_timer -= delta
+	if _selection_timer <= 0.0:
+		_selection_timer = 0.25
+		if selection_panel.visible:
+			_refresh_selection()
+	if _subtitle_time_left > 0.0:
+		_subtitle_time_left -= delta
+		if _subtitle_time_left <= 0.0:
+			subtitle_panel.visible = false
+
+func _refresh_top() -> void:
+	if game == null:
+		return
+	time_label.text = GameData.format_time(game.sim_time)
+	var resources: float = float(game.team_resources.get(0, 0.0))
+	var income: float = game.get_income_rate(0)
+	var unit_count: int = game.get_team_unit_count(0)
+	var power: float = game.get_team_power(0)
+	resource_label.text = "资源 %d  +%.0f/秒" % [int(resources), income]
+	army_label.text = "部队 %d/%d" % [unit_count, GameData.UNIT_CAP]
+	power_label.text = "战力 %d" % int(power)
+	if game.game_over:
+		wave_label.text = "对局结束"
+	else:
+		var next_in: float = maxf(0.0, game.next_wave_time - game.sim_time)
+		if game.wave_number <= 0:
+			wave_label.text = "首波 %s" % GameData.format_time(next_in)
+		else:
+			wave_label.text = "第%d波 · 下一波 %s" % [game.wave_number, GameData.format_time(next_in)]
+	pause_button.text = "继续" if game.paused else "暂停"
+	for key in speed_buttons.keys():
+		var speed_value: float = float(key)
+		var speed_button: Button = speed_buttons[key]
+		speed_button.set_pressed_no_signal(is_equal_approx(speed_value, game.speed))
+	if game.game_over and not _result_shown:
+		_show_result()
+
+func _refresh_side() -> void:
+	if game == null or game.ai == null:
+		return
+	var ai: AICommander = game.ai
+	var goal_text: String = ai.get_active_goal_label()
+	if goal_text == "":
+		goal_text = "正在判断局势…"
+	goal_label.text = goal_text
+	build_note_label.text = "建设：" + ai.get_build_note()
+	plan_label.text = "计划兵力 %d · 生产周期 %d/6 · 储备 %d" % [ai.planned_army, ai.production_cycle, int(ai.reserve_for_build)]
+	comp_label.text = "部队：" + _composition_text()
+	if ai.enemy_power_known:
+		intel_label.text = "敌情：已侦察 · 估算战力 %s · 单位 %d / 建筑 %d" % [
+			_format_power(ai.enemy_power_estimate),
+			ai.known_enemy_unit_count,
+			ai.known_enemy_building_count,
+		]
+	else:
+		intel_label.text = "敌情：尚未侦察 · 只知敌方基地方位"
+	_update_ping_chips(ai)
+	_update_transcript(ai)
+
+func _composition_text() -> String:
+	var counts: Dictionary = {}
+	for unit_type in GameData.UNIT_ORDER:
+		counts[unit_type] = 0
+	for unit in game.units:
+		if not is_instance_valid(unit) or not unit.alive or unit.is_creep or unit.team != 0:
+			continue
+		if counts.has(unit.unit_type):
+			counts[unit.unit_type] = int(counts[unit.unit_type]) + 1
+	var parts: PackedStringArray = PackedStringArray()
+	var total: int = 0
+	for unit_type in GameData.UNIT_ORDER:
+		var count: int = int(counts[unit_type])
+		total += count
+		if count > 0:
+			parts.append("%s %d" % [GameData.unit_label(unit_type), count])
+	if total == 0:
+		return "等待第一座兵营投产"
+	return "  ".join(parts)
+
+func _format_power(value: float) -> String:
+	if value >= 1000.0:
+		return "%.1fk" % (value / 1000.0)
+	return "%d" % int(value)
+
+# ---------------------------------------------------------------------------
+# Ping chips and notices
+# ---------------------------------------------------------------------------
+
+func _is_recent_reject(ping: Dictionary) -> bool:
+	if game == null:
+		return false
+	return game.sim_time < float(ping.get("marker_remove_at", 0.0))
+
+func _update_ping_chips(ai: AICommander) -> void:
+	var all_pings: Array[Dictionary] = ai.get_ping_list()
+	var display: Array[Dictionary] = []
+	var signature_parts: PackedStringArray = PackedStringArray()
+	for ping in all_pings:
+		var ping_id: int = int(ping.get("id", 0))
+		var ping_status: String = String(ping.get("status", ""))
+		var previous_status: String = String(_ping_status_cache.get(ping_id, ""))
+		if previous_status != ping_status:
+			_ping_status_cache[ping_id] = ping_status
+			if previous_status != "" or ping_status == "pending":
+				_on_ping_status_changed(ping, ping_status)
+		var show_ping: bool = ping_status == "pending" or ping_status == "accepted"
+		if ping_status == "rejected" and _is_recent_reject(ping):
+			show_ping = true
+		if not show_ping:
+			continue
+		display.append(ping)
+		signature_parts.append("%d:%s:%s" % [ping_id, ping_status, String(ping.get("reason", ""))])
+	display.reverse()
+	if display.size() > 8:
+		display.resize(8)
+	var signature: String = "|".join(signature_parts)
+	if signature == _ping_chips_signature:
+		return
+	_ping_chips_signature = signature
+	_rebuild_ping_chips(display)
+
+func _on_ping_status_changed(ping: Dictionary, ping_status: String) -> void:
+	var ping_type: String = String(ping.get("type", ""))
+	var ping_name: String = GameData.ping_name(ping_type)
+	match ping_status:
+		"pending":
+			show_notice("指令已发出，AI 正在评估：%s" % ping_name, C_TEXT, 3.0)
+		"accepted":
+			show_notice("AI 已接受指令：%s" % ping_name, C_GREEN, 3.5)
+		"rejected":
+			var reason: String = String(ping.get("reason", "无法执行"))
+			show_notice("AI 拒绝指令：%s" % reason, C_RED, 5.0)
+		"completed":
+			show_notice("指令完成：%s" % ping_name, C_GREEN, 3.0)
+
+func _rebuild_ping_chips(display: Array[Dictionary]) -> void:
+	for child in ping_box.get_children():
+		ping_box.remove_child(child)
+		child.queue_free()
+	if display.is_empty():
+		var empty_label: Label = _label("没有玩家指令 · AI 正在自主运营", 12, C_DIM, true)
+		ping_box.add_child(empty_label)
+		return
+	for ping in display:
+		ping_box.add_child(_make_ping_chip(ping))
+
+func _make_ping_chip(ping: Dictionary) -> PanelContainer:
+	var ping_id: int = int(ping.get("id", 0))
+	var ping_type: String = String(ping.get("type", ""))
+	var ping_status: String = String(ping.get("status", ""))
+	var status_color: Color = Color(1.0, 1.0, 1.0)
+	var status_text: String = "评估中…"
+	match ping_status:
+		"accepted":
+			status_color = C_GREEN
+			status_text = "已接受 · 执行中"
+		"rejected":
+			status_color = C_RED
+			status_text = "拒绝：" + String(ping.get("reason", "无法执行"))
+		_:
+			status_text = "评估中…"
+	var chip: PanelContainer = PanelContainer.new()
+	chip.add_theme_stylebox_override("panel", _flat(C_CHIP, status_color.darkened(0.45), 6, 1, 8, 6))
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 7)
+	chip.add_child(row)
+	var dot: ColorRect = ColorRect.new()
+	dot.color = status_color
+	dot.custom_minimum_size = Vector2(8.0, 8.0)
+	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(dot)
+	var text_column: VBoxContainer = VBoxContainer.new()
+	text_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text_column.add_theme_constant_override("separation", 1)
+	var title: Label = _label(GameData.ping_name(ping_type), 12, C_TEXT)
+	var detail: Label = _label(status_text, 11, status_color if ping_status == "rejected" else C_DIM, true)
+	text_column.add_child(title)
+	text_column.add_child(detail)
+	row.add_child(text_column)
+	if ping_status == "pending" or ping_status == "accepted":
+		var cancel_button: Button = _button("取消", Vector2(44.0, 24.0), 11)
+		cancel_button.tooltip_text = "撤销这条指令（也可以右键点击地图上的标记）"
+		cancel_button.pressed.connect(_on_cancel_ping_pressed.bind(ping_id))
+		cancel_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(cancel_button)
+	return chip
+
+func _on_cancel_ping_pressed(ping_id: int) -> void:
+	if game != null:
+		game.cancel_ping(ping_id)
+		show_notice("已取消该指令", C_DIM, 2.5)
+
+# ---------------------------------------------------------------------------
+# Transcript
+# ---------------------------------------------------------------------------
+
+func _update_transcript(ai: AICommander) -> void:
+	var entries: Array[Dictionary] = []
+	for entry in ai.transcript:
+		var kind: String = String(entry.get("kind", ""))
+		if kind == "speech" or kind == "warning":
+			entries.append(entry)
+	var signature: String = str(entries.size())
+	if not entries.is_empty():
+		var last: Dictionary = entries[entries.size() - 1]
+		signature += ":%s:%s" % [str(last.get("time", 0.0)), String(last.get("text", ""))]
+	if signature == _transcript_signature:
+		return
+	_transcript_signature = signature
+	for child in transcript_box.get_children():
+		transcript_box.remove_child(child)
+		child.queue_free()
+	if entries.is_empty():
+		var empty_label: Label = _label("还没有发言。下达指令或等待战况变化。", 12, C_DIM, true)
+		transcript_box.add_child(empty_label)
+		return
+	var start_index: int = maxi(0, entries.size() - 4)
+	for i in range(start_index, entries.size()):
+		var entry: Dictionary = entries[i]
+		var mood: String = String(entry.get("mood", "neutral"))
+		var color: Color = _mood_color(mood)
+		var label: Label = _label("[%s] %s" % [GameData.format_time(float(entry.get("time", 0.0))), String(entry.get("text", ""))], 12, color, true)
+		transcript_box.add_child(label)
+
+# ---------------------------------------------------------------------------
+# Developer panel
+# ---------------------------------------------------------------------------
+
+func _refresh_dev() -> void:
+	if game == null or game.ai == null:
+		return
+	var ai: AICommander = game.ai
+	var goal_mode: String = String(ai.current_goal.get("mode", ""))
+	var goal_source: String = String(ai.current_goal.get("source", "auto"))
+	var goal_pos: Vector3 = ai.current_goal.get("pos", Vector3.ZERO)
+	var target_parts: PackedStringArray = PackedStringArray()
+	for unit_type in GameData.UNIT_ORDER:
+		target_parts.append("%s %d" % [GameData.unit_label(unit_type), ai._cycle_target(unit_type)])
+	var order_counts: Dictionary = {}
+	for unit in game.units:
+		if not is_instance_valid(unit) or not unit.alive or unit.is_creep or unit.team != 0:
+			continue
+		var mode: String = unit.order_mode
+		order_counts[mode] = int(order_counts.get(mode, 0)) + 1
+	var order_parts: PackedStringArray = PackedStringArray()
+	for mode_key in order_counts.keys():
+		order_parts.append("%s %d" % [String(mode_key), int(order_counts[mode_key])])
+	var active_hqs: int = game.get_active_hqs(0).size()
+	var barracks_count: int = game.count_team_barracks(0, true)
+	var tower_count: int = 0
+	for building in game.buildings:
+		if is_instance_valid(building) and building.alive and building.team == 0 and building.building_kind == "tower":
+			tower_count += 1
+	var queue_count: int = 0
+	for building in game.buildings:
+		if is_instance_valid(building) and building.alive and building.team == 0 and building.building_kind == "barracks":
+			queue_count += building.queue_units.size()
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append("种子 %d · 时间 %s · 倍速 %.1f%s" % [game.map_seed, GameData.format_time(game.sim_time), game.speed, " · 已暂停" if game.paused else ""])
+	lines.append("目标 %s / 来源 %s / 位置 (%.0f, %.0f)" % [goal_mode, goal_source, goal_pos.x, goal_pos.z])
+	lines.append("战力：场 %.0f / 军 %.0f / 敌估 %.0f（已知 %s）" % [ai.field_power, ai.army_power, ai.enemy_power_estimate, "是" if ai.enemy_power_known else "否"])
+	lines.append("威胁：基地 %s / 波免直至 %.0f / 攻击冷却至 %.0f" % ["是" if ai.base_threat else "否", ai.wave_defend_until, ai._attack_cooldown_until])
+	lines.append("经济：%.0f（+%.0f/秒） · 储备 %.0f · 计划兵力 %d" % [float(game.team_resources.get(0, 0.0)), game.get_income_rate(0), ai.reserve_for_build, ai.planned_army])
+	lines.append("周期 %d/6 · 总部 %d（Lv.%d） · 兵营 %d · 塔 %d · 队列 %d" % [ai.production_cycle, active_hqs, _max_hq_level(), barracks_count, tower_count, queue_count])
+	lines.append("编制目标：" + " ".join(target_parts))
+	lines.append("支出：经济 %.0f / 生产 %.0f / 军事 %.0f / 防御 %.0f" % [ai.spent_economy, ai.spent_production, ai.spent_army, ai.spent_defense])
+	lines.append("记忆 %d · 已知资源点 %d · 已侦察资源点 %d · 玩家指令 %d" % [ai.memory.size(), ai.known_clusters.size(), ai.scouted_clusters.size(), ai.pings_by_id.size()])
+	lines.append("单位状态：" + (" ".join(order_parts) if not order_parts.is_empty() else "无"))
+	lines.append("FPS %d · 地图种子 %d" % [Engine.get_frames_per_second(), game.map_seed])
+	dev_label.text = "\n".join(lines)
+
+func _max_hq_level() -> int:
+	var max_level: int = 0
+	for building in game.buildings:
+		if is_instance_valid(building) and building.alive and building.team == 0 and building.building_kind == "hq":
+			max_level = maxi(max_level, building.upgrade_level)
+	return max_level
+
+# ---------------------------------------------------------------------------
+# Subtitles and voice
+# ---------------------------------------------------------------------------
+
+func _mood_color(mood: String) -> Color:
+	match mood:
+		"warning":
+			return C_GOLD
+		"confident":
+			return C_ACCENT
+		"annoyed":
+			return C_RED
+		"sad":
+			return Color(0.70, 0.76, 0.84)
+		"happy":
+			return C_GREEN
+		_:
+			return C_TEXT
+
+func show_subtitle(text: String, mood: String = "neutral") -> void:
+	if text == "":
+		return
+	subtitle_text.text = text
+	subtitle_text.add_theme_color_override("font_color", _mood_color(mood))
+	subtitle_panel.visible = true
+	_subtitle_time_left = clampf(3.0 + float(text.length()) * 0.09, 3.5, 10.0)
+
+func _on_ai_event(kind: String, payload: Dictionary) -> void:
+	if kind != "speech" and kind != "warning":
+		return
+	var text: String = String(payload.get("text", ""))
+	var mood: String = String(payload.get("mood", "neutral"))
+	show_subtitle(text, mood)
+	if kind == "warning":
+		_speak(text, mood)
+	elif kind == "speech":
+		_speak(text, mood)
+
+func _detect_voice() -> void:
+	_voice_id = ""
+	_voice_backend = "none"
+	if OS.has_feature("web"):
+		return
+	if DisplayServer.get_name() == "headless":
+		return
+	if OS.get_name() == "Windows":
+		# Godot's OneCore TTS backend is unavailable on some Windows setups, while the
+		# desktop SAPI voices are. Probe asynchronously in a hidden PowerShell process so
+		# the first frame never blocks, and restricted environments show "unavailable".
+		_voice_backend = "sapi"
+		_start_sapi_probe()
+		return
+	var voices: Array[Dictionary] = DisplayServer.tts_get_voices()
+	for voice in voices:
+		var language: String = String(voice.get("language", ""))
+		var voice_name: String = String(voice.get("name", ""))
+		if language.begins_with("zh") or voice_name.contains("Chinese") or voice_name.contains("中文"):
+			_voice_id = String(voice.get("id", ""))
+			_voice_backend = "display"
+			break
+
+func _start_sapi_probe() -> void:
+	_voice_probe_pending = true
+	_voice_probe_start_ms = Time.get_ticks_msec()
+	_voice_probe_timer = 0.0
+	_voice_probe_path = OS.get_user_data_dir().path_join("sapi_voice_probe.txt")
+	if FileAccess.file_exists(_voice_probe_path):
+		DirAccess.remove_absolute(_voice_probe_path)
+	var escaped_path: String = _voice_probe_path.replace("'", "''")
+	var probe_script: String = "Add-Type -AssemblyName System.Speech\n$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\n$zh = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'zh-*' } | Select-Object -First 1\n$p = '%s'\ntry { if (-not $zh) { Set-Content -Path $p -Value 'NO_ZH' -Encoding ASCII } else { $s.SelectVoice($zh.VoiceInfo.Name); Set-Content -Path $p -Value 'OK' -Encoding ASCII } } catch { Set-Content -Path $p -Value 'FAIL' -Encoding ASCII }" % escaped_path
+	var encoded: String = Marshalls.raw_to_base64(probe_script.to_utf16_buffer())
+	OS.create_process("powershell.exe", PackedStringArray(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded]))
+
+func _update_voice_probe(delta: float) -> void:
+	if not _voice_probe_pending:
+		return
+	_voice_probe_timer -= delta
+	if _voice_probe_timer > 0.0:
+		return
+	_voice_probe_timer = 0.2
+	var result: String = ""
+	var done: bool = false
+	if FileAccess.file_exists(_voice_probe_path):
+		var file: FileAccess = FileAccess.open(_voice_probe_path, FileAccess.READ)
+		if file != null:
+			result = file.get_as_text().strip_edges()
+			file.close()
+		done = true
+	elif Time.get_ticks_msec() - _voice_probe_start_ms > 15000:
+		done = true
+	if not done:
+		return
+	_voice_probe_pending = false
+	if FileAccess.file_exists(_voice_probe_path):
+		DirAccess.remove_absolute(_voice_probe_path)
+	if result == "OK":
+		_voice_backend = "sapi"
+		_voice_id = "sapi"
+		_voice_enabled = true
+	else:
+		_voice_backend = "none"
+		_voice_id = ""
+		_voice_enabled = false
+	_update_voice_button()
+
+func _update_voice_button() -> void:
+	if _voice_probe_pending:
+		_voice_enabled = false
+		voice_button.set_pressed_no_signal(false)
+		voice_button.disabled = true
+		voice_button.text = "语音检测中"
+		voice_button.tooltip_text = "正在检测可用的中文系统语音…"
+		return
+	if _voice_id == "":
+		_voice_enabled = false
+		voice_button.set_pressed_no_signal(false)
+		voice_button.disabled = true
+		voice_button.text = "语音不可用"
+		voice_button.tooltip_text = "当前环境没有可用的中文语音，字幕仍会显示。"
+	else:
+		voice_button.disabled = false
+		voice_button.set_pressed_no_signal(_voice_enabled)
+		voice_button.text = "语音 开" if _voice_enabled else "语音 关"
+		voice_button.tooltip_text = "开/关 AI 语音播报（字幕始终显示）"
+
+func _on_voice_toggled(pressed: bool) -> void:
+	_voice_enabled = pressed
+	if not _voice_enabled:
+		_stop_voice()
+	_update_voice_button()
+
+func _stop_voice() -> void:
+	if _voice_backend == "sapi":
+		if _voice_process_id > 0 and OS.is_process_running(_voice_process_id):
+			OS.kill(_voice_process_id)
+		_voice_process_id = -1
+	elif _voice_backend == "display" and not OS.has_feature("web"):
+		DisplayServer.tts_stop()
+
+func _speak(text: String, mood: String = "neutral") -> void:
+	if not _voice_enabled or _voice_id == "":
+		return
+	if _voice_backend == "sapi":
+		_speak_sapi(text, mood)
+		return
+	var rate: float = 1.0
+	match mood:
+		"warning":
+			rate = 1.12
+		"confident":
+			rate = 1.04
+		"annoyed":
+			rate = 1.15
+		"sad":
+			rate = 0.92
+	_utterance_id += 1
+	DisplayServer.tts_speak(text, _voice_id, 85, 1.0, rate, _utterance_id, true)
+
+func _speak_sapi(text: String, mood: String) -> void:
+	var sapi_rate: int = 0
+	match mood:
+		"warning":
+			sapi_rate = 1
+		"confident":
+			sapi_rate = 0
+		"annoyed":
+			sapi_rate = 2
+		"sad":
+			sapi_rate = -1
+	var safe_text: String = text.replace("'", "''")
+	var script: String = "Add-Type -AssemblyName System.Speech\n$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\n$zh = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'zh-*' } | Select-Object -First 1\nif ($zh) { $s.SelectVoice($zh.VoiceInfo.Name) }\n$s.Rate = %d\n$s.Volume = 90\n$s.Speak('%s')\n" % [sapi_rate, safe_text]
+	var encoded: String = Marshalls.raw_to_base64(script.to_utf16_buffer())
+	_stop_voice()
+	_voice_process_id = OS.create_process("powershell.exe", PackedStringArray(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded]))
+
+func _exit_tree() -> void:
+	_stop_voice()
+
+# ---------------------------------------------------------------------------
+# Ping-mode selection
+# ---------------------------------------------------------------------------
+
+func _set_pending_internal(ping_type: String, emit_change: bool) -> void:
+	_pending_ping_type = ping_type if ping_buttons.has(ping_type) else ""
+	for key in ping_buttons.keys():
+		var button: Button = ping_buttons[key]
+		button.set_pressed_no_signal(String(key) == _pending_ping_type)
+	_update_status_label()
+	if emit_change:
+		ping_mode_changed.emit(_pending_ping_type)
+
+func get_pending_ping_type() -> String:
+	return _pending_ping_type
+
+func select_ping_type(ping_type: String) -> void:
+	if game == null or game.game_over:
+		return
+	notice_clear()
+	_set_pending_internal(ping_type, true)
+
+func clear_pending_ping() -> void:
+	_set_pending_internal("", true)
+
+func _on_ping_button_toggled(pressed: bool, ping_type: String) -> void:
+	if game == null or game.game_over:
+		_set_pending_internal("", true)
+		return
+	if pressed:
+		notice_clear()
+		_set_pending_internal(ping_type, true)
+	elif _pending_ping_type == ping_type:
+		_set_pending_internal("", true)
+
+func show_notice(text: String, color: Color = C_TEXT, duration: float = 4.0) -> void:
+	_notice_text = text
+	_notice_color = color
+	_notice_time_left = duration
+	_update_status_label()
+
+func notice_clear() -> void:
+	_notice_text = ""
+	_notice_time_left = 0.0
+	_update_status_label()
+
+func _update_status_label() -> void:
+	if status_label == null:
+		return
+	if _notice_time_left > 0.0 and _notice_text != "":
+		status_label.text = _notice_text
+		status_label.add_theme_color_override("font_color", _notice_color)
+	elif _pending_ping_type != "":
+		status_label.text = "当前指令：%s · 左键点击地图放置，右键取消" % GameData.ping_name(_pending_ping_type)
+		status_label.add_theme_color_override("font_color", C_GOLD)
+	else:
+		status_label.text = "1–8 选指令 · 左键地图落点 · 右键取消 · WASD / 屏幕边缘平移 · 滚轮缩放"
+		status_label.add_theme_color_override("font_color", C_DIM)
+
+# ---------------------------------------------------------------------------
+# Overlays and controls
+# ---------------------------------------------------------------------------
+
+func show_help() -> void:
+	if help_overlay.visible:
+		return
+	if _pending_ping_type != "":
+		_set_pending_internal("", true)
+	help_overlay.visible = true
+	help_overlay.move_to_front()
+	help_toggled.emit(true)
+
+func close_help() -> void:
+	if not help_overlay.visible:
+		return
+	help_overlay.visible = false
+	help_toggled.emit(false)
+
+func toggle_dev_panel() -> void:
+	dev_panel.visible = not dev_panel.visible
+	if dev_panel.visible:
+		_dev_timer = 0.0
+		_refresh_dev()
+
+func is_help_open() -> bool:
+	return help_overlay != null and help_overlay.visible
+
+func is_result_open() -> bool:
+	return result_overlay != null and result_overlay.visible
+
+func is_start_menu_open() -> bool:
+	return start_overlay != null and start_overlay.visible
+
+func request_start() -> void:
+	if is_start_menu_open():
+		_on_start_pressed()
+
+func _on_start_pressed() -> void:
+	if not is_start_menu_open():
+		return
+	start_overlay.visible = false
+	start_requested.emit()
+
+func is_modal_open() -> bool:
+	return is_help_open() or is_result_open() or is_start_menu_open()
+
+func _on_pause_pressed() -> void:
+	if game != null:
+		game.toggle_pause()
+		_refresh_top()
+
+func _on_speed_pressed(value: float) -> void:
+	if game != null:
+		game.set_speed(value)
+		_refresh_top()
+
+func _on_restart_pressed() -> void:
+	restart_requested.emit()
+
+func _on_result_restart_pressed() -> void:
+	restart_requested.emit()
+
+func _on_result_quit_pressed() -> void:
+	quit_requested.emit()
+
+func _show_result() -> void:
+	if game == null or _result_shown:
+		return
+	_result_shown = true
+	var victory: bool = game.result == "victory"
+	result_title.text = "胜利" if victory else "失败"
+	result_title.add_theme_color_override("font_color", C_GOLD if victory else C_RED)
+	if game.result_detail != "":
+		result_reason.text = game.result_detail
+	else:
+		result_reason.text = "敌方全部总部被摧毁。" if victory else "我方总部全部失守。"
+	var total_pings: int = 0
+	var rejected_pings: int = 0
+	if game.ai != null:
+		total_pings = game.ai.pings_by_id.size()
+		for key in game.ai.pings_by_id.keys():
+			var ping: Dictionary = game.ai.pings_by_id[key]
+			if String(ping.get("status", "")) == "rejected":
+				rejected_pings += 1
+	result_stats.text = "用时 %s · 敌军波次 %d · 玩家指令 %d 条（被拒绝 %d 条）" % [
+		GameData.format_time(game.sim_time), game.wave_number, total_pings, rejected_pings,
+	]
+	var closing_line: String = ""
+	if game.ai != null and not game.ai.transcript.is_empty():
+		var last_entry: Dictionary = game.ai.transcript[game.ai.transcript.size() - 1]
+		if String(last_entry.get("kind", "")) == "speech":
+			closing_line = String(last_entry.get("text", ""))
+	if closing_line != "":
+		result_ai_line.text = "AI 副官：" + closing_line
+	else:
+		result_ai_line.text = ""
+	if is_help_open():
+		close_help()
+	result_overlay.visible = true
+	result_overlay.move_to_front()
+	if _pending_ping_type != "":
+		_set_pending_internal("", true)
+
+## Developer helper used by the screenshot harness to verify the result layout
+## without waiting for a full match to finish. Does not simulate a win/loss.
+func debug_preview_result(victory: bool) -> void:
+	if game == null:
+		return
+	_result_shown = false
+	game.result = "victory" if victory else "defeat"
+	game.result_detail = "（界面预览）敌方全部总部被摧毁。" if victory else "（界面预览）我方总部全部失守。"
+	_show_result()

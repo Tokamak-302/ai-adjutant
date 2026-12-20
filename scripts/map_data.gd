@@ -1,0 +1,706 @@
+class_name MapData
+extends RefCounted
+
+const SIZE := 40
+const CELL := 4.0
+const N := SIZE * SIZE
+
+const GROUND := 0
+const HIGH := 1
+const RAMP := 2
+const OBSTACLE := 3
+
+const S_ALLY := Vector2i(6, 33)
+const S_ENEMY := Vector2i(33, 6)
+
+const CLUSTER_CENTERS: Array[Vector2i] = [
+	Vector2i(12, 27),
+	Vector2i(27, 12),
+	Vector2i(12, 12),
+	Vector2i(27, 27),
+]
+
+const SPECIAL_CENTERS: Array[Vector2i] = [Vector2i(20, 30), Vector2i(20, 10)]
+
+const DIRS: Array[Vector2i] = [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+]
+
+var seed_value: int = 0
+var rng := RandomNumberGenerator.new()
+var cells: PackedByteArray = PackedByteArray()
+var occupied: PackedByteArray = PackedByteArray()
+var no_build: PackedByteArray = PackedByteArray()
+
+var resource_cells: Array[Vector2i] = []
+var clusters: Array = []
+var special_defs: Array = []
+var ramp_cells: Array[Vector2i] = []
+var high_cells: Array[Vector2i] = []
+
+# Precomputed terrain-only neighbour links. Building occupancy is checked live in
+# find_path, so these links stay valid when buildings are placed or destroyed.
+var _nbr_count: PackedByteArray = PackedByteArray()
+var _nbr_idx: PackedInt32Array = PackedInt32Array()
+var _nbr_mid1: PackedInt32Array = PackedInt32Array()
+var _nbr_mid2: PackedInt32Array = PackedInt32Array()
+var _nbr_cost: PackedFloat32Array = PackedFloat32Array()
+
+func setup(map_seed: int) -> void:
+	seed_value = map_seed
+	rng.seed = map_seed
+	cells.resize(N)
+	occupied.resize(N)
+	no_build.resize(N)
+	cells.fill(GROUND)
+	occupied.fill(0)
+	no_build.fill(0)
+	resource_cells.clear()
+	clusters.clear()
+	special_defs.clear()
+	ramp_cells.clear()
+	high_cells.clear()
+
+	_build_reservations()
+	_place_plateaus()
+	_place_obstacles()
+	_register_points()
+	_ensure_connectivity()
+	_rebuild_terrain_lists()
+	_register_no_build()
+	_build_nav_links()
+
+func idx(cell: Vector2i) -> int:
+	return cell.y * SIZE + cell.x
+
+func in_bounds(cell: Vector2i) -> bool:
+	return cell.x >= 0 and cell.y >= 0 and cell.x < SIZE and cell.y < SIZE
+
+func cell_height(cell: Vector2i) -> float:
+	if not in_bounds(cell):
+		return 0.0
+	var t := cells[idx(cell)]
+	if t == HIGH:
+		return 1.0
+	if t == RAMP:
+		return 0.5
+	return 0.0
+
+func height_at_world(pos: Vector3) -> float:
+	return cell_height(world_to_cell(pos))
+
+func is_terrain_walkable(cell: Vector2i) -> bool:
+	if not in_bounds(cell):
+		return false
+	return cells[idx(cell)] != OBSTACLE
+
+func is_walkable(cell: Vector2i, ignore_occupied: bool = false) -> bool:
+	if not is_terrain_walkable(cell):
+		return false
+	if not ignore_occupied and occupied[idx(cell)] != 0:
+		return false
+	return true
+
+func can_step(a: Vector2i, b: Vector2i) -> bool:
+	if not is_walkable(a) or not is_walkable(b):
+		return false
+	if absf(cell_height(a) - cell_height(b)) > 0.5:
+		return false
+	if a.x != b.x and a.y != b.y:
+		var m1 := Vector2i(b.x, a.y)
+		var m2 := Vector2i(a.x, b.y)
+		if not is_walkable(m1) or not is_walkable(m2):
+			return false
+		if absf(cell_height(a) - cell_height(m1)) > 0.5 or absf(cell_height(b) - cell_height(m1)) > 0.5:
+			return false
+		if absf(cell_height(a) - cell_height(m2)) > 0.5 or absf(cell_height(b) - cell_height(m2)) > 0.5:
+			return false
+	return true
+
+func can_place(kind: String, top_left: Vector2i) -> bool:
+	var footprint: Array = GameData.FOOTPRINTS[kind]
+	for off in footprint:
+		var c: Vector2i = top_left + off
+		if not in_bounds(c):
+			return false
+		if cells[idx(c)] != GROUND:
+			return false
+		if occupied[idx(c)] != 0:
+			return false
+		if no_build[idx(c)] != 0:
+			return false
+	return true
+
+func set_footprint(kind: String, top_left: Vector2i, value: int) -> void:
+	for off in GameData.FOOTPRINTS[kind]:
+		var c: Vector2i = top_left + off
+		if in_bounds(c):
+			occupied[idx(c)] = value
+
+func cell_to_world(cell: Vector2i, with_height: bool = true) -> Vector3:
+	var x := (float(cell.x) - 19.5) * CELL
+	var z := (float(cell.y) - 19.5) * CELL
+	var y := cell_height(cell) if with_height else 0.0
+	return Vector3(x, y, z)
+
+func footprint_center(kind: String, top_left: Vector2i) -> Vector3:
+	if kind == "tower":
+		return cell_to_world(top_left)
+	var c := Vector2(top_left.x + 0.5, top_left.y + 0.5)
+	return Vector3((c.x - 19.5) * CELL, 0.0, (c.y - 19.5) * CELL)
+
+func world_to_cell(pos: Vector3) -> Vector2i:
+	var cx := clampi(int(round(pos.x / CELL + 19.5)), 0, SIZE - 1)
+	var cz := clampi(int(round(pos.z / CELL + 19.5)), 0, SIZE - 1)
+	return Vector2i(cx, cz)
+
+func world_to_float_cell(pos: Vector3) -> Vector2:
+	return Vector2(pos.x / CELL + 19.5, pos.z / CELL + 19.5)
+
+func _nearest_walkable(cell: Vector2i, ignore_occupied: bool = false) -> Vector2i:
+	var start := Vector2i(clampi(cell.x, 0, SIZE - 1), clampi(cell.y, 0, SIZE - 1))
+	if is_walkable(start, ignore_occupied):
+		return start
+	var visited := PackedByteArray()
+	visited.resize(N)
+	visited.fill(0)
+	var queue: Array[Vector2i] = [start]
+	visited[idx(start)] = 1
+	var head := 0
+	while head < queue.size():
+		var c: Vector2i = queue[head]
+		head += 1
+		for d in DIRS:
+			var n := c + d
+			if not in_bounds(n):
+				continue
+			var ni := idx(n)
+			if visited[ni] != 0:
+				continue
+			visited[ni] = 1
+			if is_walkable(n, ignore_occupied):
+				return n
+			queue.append(n)
+	return Vector2i(-1, -1)
+
+func nearest_walkable(cell: Vector2i, ignore_occupied: bool = false) -> Vector2i:
+	return _nearest_walkable(cell, ignore_occupied)
+
+func find_path(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var start := _nearest_walkable(start_cell)
+	var goal := _nearest_walkable(goal_cell)
+	if start.x < 0 or goal.x < 0:
+		return out
+	if start == goal:
+		out.append(start)
+		return out
+	if flying:
+		out.append(start)
+		out.append(goal)
+		return out
+
+	var g_score := PackedFloat32Array()
+	g_score.resize(N)
+	g_score.fill(INF)
+	g_score[idx(start)] = 0.0
+	var came := PackedInt32Array()
+	came.resize(N)
+	came.fill(-1)
+	var closed := PackedByteArray()
+	closed.resize(N)
+	closed.fill(0)
+	var heap_idx: Array = []
+	var heap_f: Array = []
+	var s_idx := idx(start)
+	var g_idx := idx(goal)
+	var use_links: bool = _nbr_count.size() == N
+	_heap_push(heap_idx, heap_f, s_idx, _h(start, goal))
+
+	while heap_idx.size() > 0:
+		var cur_idx := _heap_pop(heap_idx, heap_f)
+		if closed[cur_idx] != 0:
+			continue
+		closed[cur_idx] = 1
+		if cur_idx == g_idx:
+			break
+		var cur := Vector2i(cur_idx % SIZE, cur_idx / SIZE)
+		var cur_g := g_score[cur_idx]
+		if use_links:
+			var link_base := cur_idx * 8
+			var link_count: int = _nbr_count[cur_idx]
+			for k in range(link_count):
+				var ni: int = _nbr_idx[link_base + k]
+				if occupied[ni] != 0 or closed[ni] != 0:
+					continue
+				var mid: int = _nbr_mid1[link_base + k]
+				if mid >= 0 and (occupied[mid] != 0 or occupied[_nbr_mid2[link_base + k]] != 0):
+					continue
+				var tentative_link: float = cur_g + _nbr_cost[link_base + k]
+				if tentative_link < g_score[ni]:
+					g_score[ni] = tentative_link
+					came[ni] = cur_idx
+					_heap_push(heap_idx, heap_f, ni, tentative_link + _h(Vector2i(ni % SIZE, ni / SIZE), goal))
+		else:
+			for d in DIRS:
+				var n := cur + d
+				if not in_bounds(n):
+					continue
+				if not can_step(cur, n):
+					continue
+				var ni := idx(n)
+				if closed[ni] != 0:
+					continue
+				var step_cost := 1.41421356 if (d.x != 0 and d.y != 0) else 1.0
+				var tentative := cur_g + step_cost
+				if tentative < g_score[ni]:
+					g_score[ni] = tentative
+					came[ni] = cur_idx
+					_heap_push(heap_idx, heap_f, ni, tentative + _h(n, goal))
+
+	if came[g_idx] == -1 and s_idx != g_idx:
+		return out
+	var rev: Array[Vector2i] = []
+	var cur_i := g_idx
+	while cur_i != -1:
+		rev.append(Vector2i(cur_i % SIZE, cur_i / SIZE))
+		if cur_i == s_idx:
+			break
+		cur_i = came[cur_i]
+	if rev.size() == 0 or rev[rev.size() - 1] != start:
+		return out
+	rev.reverse()
+	return rev
+
+func path_to_world(path: Array[Vector2i], flying: bool = false) -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	for c in path:
+		var p := cell_to_world(c, not flying)
+		if flying:
+			p.y = 0.0
+		out.append(p)
+	return out
+
+func path_length(path: Array[Vector2i]) -> float:
+	if path.size() < 2:
+		return 0.0
+	var total := 0.0
+	for i in range(1, path.size()):
+		var a := cell_to_world(path[i - 1], false)
+		var b := cell_to_world(path[i], false)
+		total += a.distance_to(b)
+	return total
+
+func path_distance(start_cell: Vector2i, goal_cell: Vector2i) -> float:
+	return path_length(find_path(start_cell, goal_cell))
+
+func _h(a: Vector2i, b: Vector2i) -> float:
+	var dx := absi(a.x - b.x)
+	var dy := absi(a.y - b.y)
+	return float(maxi(dx, dy)) + 0.41421356 * float(mini(dx, dy))
+
+func _build_nav_links() -> void:
+	_nbr_count.resize(N)
+	_nbr_count.fill(0)
+	_nbr_idx.resize(N * 8)
+	_nbr_idx.fill(-1)
+	_nbr_mid1.resize(N * 8)
+	_nbr_mid1.fill(-1)
+	_nbr_mid2.resize(N * 8)
+	_nbr_mid2.fill(-1)
+	_nbr_cost.resize(N * 8)
+	_nbr_cost.fill(0.0)
+	for y in range(SIZE):
+		for x in range(SIZE):
+			var a := Vector2i(x, y)
+			if not is_terrain_walkable(a):
+				continue
+			var base: int = idx(a) * 8
+			var count: int = 0
+			for d in DIRS:
+				var b := a + d
+				if not in_bounds(b) or not is_terrain_walkable(b):
+					continue
+				if absf(cell_height(a) - cell_height(b)) > 0.5:
+					continue
+				var mid1: int = -1
+				var mid2: int = -1
+				if d.x != 0 and d.y != 0:
+					var m1 := Vector2i(b.x, a.y)
+					var m2 := Vector2i(a.x, b.y)
+					if not is_terrain_walkable(m1) or not is_terrain_walkable(m2):
+						continue
+					if absf(cell_height(a) - cell_height(m1)) > 0.5 or absf(cell_height(b) - cell_height(m1)) > 0.5:
+						continue
+					if absf(cell_height(a) - cell_height(m2)) > 0.5 or absf(cell_height(b) - cell_height(m2)) > 0.5:
+						continue
+					mid1 = idx(m1)
+					mid2 = idx(m2)
+				var slot: int = base + count
+				_nbr_idx[slot] = idx(b)
+				_nbr_cost[slot] = 1.41421356 if (d.x != 0 and d.y != 0) else 1.0
+				_nbr_mid1[slot] = mid1
+				_nbr_mid2[slot] = mid2
+				count += 1
+			_nbr_count[idx(a)] = count
+
+func _heap_push(h_idx: Array, h_f: Array, value: int, f: float) -> void:
+	h_idx.append(value)
+	h_f.append(f)
+	var i := h_idx.size() - 1
+	while i > 0:
+		var p := (i - 1) >> 1
+		if h_f[p] <= h_f[i]:
+			break
+		var ti = h_idx[p]
+		h_idx[p] = h_idx[i]
+		h_idx[i] = ti
+		var tf = h_f[p]
+		h_f[p] = h_f[i]
+		h_f[i] = tf
+		i = p
+
+func _heap_pop(h_idx: Array, h_f: Array) -> int:
+	var root = h_idx[0]
+	var last_i = h_idx.pop_back()
+	var last_f = h_f.pop_back()
+	if h_idx.size() > 0:
+		h_idx[0] = last_i
+		h_f[0] = last_f
+		var i := 0
+		var n := h_idx.size()
+		while true:
+			var l := 2 * i + 1
+			var r := l + 1
+			var smallest := i
+			if l < n and h_f[l] < h_f[smallest]:
+				smallest = l
+			if r < n and h_f[r] < h_f[smallest]:
+				smallest = r
+			if smallest == i:
+				break
+			var ti = h_idx[i]
+			h_idx[i] = h_idx[smallest]
+			h_idx[smallest] = ti
+			var tf = h_f[i]
+			h_f[i] = h_f[smallest]
+			h_f[smallest] = tf
+			i = smallest
+	return root
+
+func _build_reservations() -> void:
+	# Clearings are kept as ground before any plateau/obstacle is placed.
+	for base in [S_ALLY, S_ENEMY]:
+		_clear_circle(base, 7, false)
+	for c in CLUSTER_CENTERS:
+		_clear_circle(c, 4, false)
+	for c in SPECIAL_CENTERS:
+		_clear_circle(c, 5, false)
+	for base in [S_ALLY, S_ENEMY]:
+		for off in [Vector2i(-2, 0), Vector2i(2, -1), Vector2i(0, 2)]:
+			var rc: Vector2i = base + (off if base == S_ALLY else Vector2i(-off.x, -off.y))
+			if in_bounds(rc):
+				_clear_circle(rc, 1, false)
+	for c in CLUSTER_CENTERS:
+		for off in [Vector2i(-1, 0), Vector2i(1, 0)]:
+			var rc: Vector2i = c + off
+			if in_bounds(rc):
+				_clear_circle(rc, 1, false)
+
+func _clear_circle(center: Vector2i, radius: int, only_reserved: bool) -> void:
+	for y in range(center.y - radius, center.y + radius + 1):
+		for x in range(center.x - radius, center.x + radius + 1):
+			var c := Vector2i(x, y)
+			if not in_bounds(c):
+				continue
+			var dx := x - center.x
+			var dy := y - center.y
+			if dx * dx + dy * dy <= radius * radius:
+				if only_reserved and cells[idx(c)] != GROUND:
+					continue
+				cells[idx(c)] = GROUND
+
+func _is_terrain_reserved(c: Vector2i) -> bool:
+	for base in [S_ALLY, S_ENEMY]:
+		if (c - base).length_squared() <= 8 * 8:
+			return true
+	for cc in CLUSTER_CENTERS:
+		if (c - cc).length_squared() <= 5 * 5:
+			return true
+	for sc in SPECIAL_CENTERS:
+		if (c - sc).length_squared() <= 6 * 6:
+			return true
+	return false
+
+func _place_plateaus() -> void:
+	var placed := 0
+	var attempts := 0
+	while placed < 3 and attempts < 250:
+		attempts += 1
+		var w := rng.randi_range(4, 6)
+		var h := rng.randi_range(3, 5)
+		var x := rng.randi_range(2, SIZE - 2 - w)
+		var y := rng.randi_range(2, SIZE - 2 - h)
+		var ok := true
+		for yy in range(y - 1, y + h + 1):
+			for xx in range(x - 1, x + w + 1):
+				var c := Vector2i(xx, yy)
+				if not in_bounds(c) or _is_terrain_reserved(c):
+					ok = false
+					break
+				if cells[idx(c)] == HIGH:
+					ok = false
+					break
+				if xx >= x and xx < x + w and yy >= y and yy < y + h and cells[idx(c)] == OBSTACLE:
+					ok = false
+					break
+			if not ok:
+				break
+		if not ok:
+			continue
+		for yy in range(y, y + h):
+			for xx in range(x, x + w):
+				var c := Vector2i(xx, yy)
+				cells[idx(c)] = HIGH
+		var candidates: Array[Vector2i] = [
+			Vector2i(x + w / 2, y + h),
+			Vector2i(x + w / 2, y - 1),
+			Vector2i(x - 1, y + h / 2),
+			Vector2i(x + w, y + h / 2),
+		]
+		for i in range(candidates.size() - 1, 0, -1):
+			var j := rng.randi_range(0, i)
+			var tmp := candidates[i]
+			candidates[i] = candidates[j]
+			candidates[j] = tmp
+		var ramps := 0
+		for rc in candidates:
+			if not in_bounds(rc) or _is_terrain_reserved(rc):
+				continue
+			if cells[idx(rc)] == HIGH or cells[idx(rc)] == OBSTACLE:
+				continue
+			cells[idx(rc)] = RAMP
+			ramp_cells.append(rc)
+			ramps += 1
+			if ramps >= 2:
+				break
+		if ramps == 0:
+			for yy in range(y, y + h):
+				for xx in range(x, x + w):
+					cells[idx(Vector2i(xx, yy))] = GROUND
+		else:
+			placed += 1
+
+func _place_obstacles() -> void:
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_value
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.frequency = 0.105
+	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
+	noise.fractal_octaves = 2
+	for y in range(SIZE):
+		for x in range(SIZE):
+			var c := Vector2i(x, y)
+			var i := idx(c)
+			if x == 0 or y == 0 or x == SIZE - 1 or y == SIZE - 1:
+				if cells[i] == GROUND or cells[i] == RAMP:
+					cells[i] = OBSTACLE
+				continue
+			if _is_terrain_reserved(c):
+				continue
+			if cells[i] != GROUND:
+				continue
+			var n := noise.get_noise_2d(float(x), float(y))
+			if n > 0.26:
+				cells[i] = OBSTACLE
+
+func _register_points() -> void:
+	# Starting corner clusters.
+	var start_defs := [
+		{"center": S_ALLY, "team": 0, "offsets": [Vector2i(-2, 0), Vector2i(2, -1), Vector2i(0, 2)]},
+		{"center": S_ENEMY, "team": 1, "offsets": [Vector2i(2, 0), Vector2i(-2, 1), Vector2i(0, -2)]},
+	]
+	for sd in start_defs:
+		var center: Vector2i = sd["center"]
+		var cells_list: Array[Vector2i] = []
+		for off in sd["offsets"]:
+			var c: Vector2i = center + off
+			cells_list.append(c)
+			resource_cells.append(c)
+		clusters.append({"center": center, "cells": cells_list, "guarded": false, "start_team": int(sd["team"])})
+	# Four neutral clusters; the two far-side clusters are guarded.
+	for ci in range(CLUSTER_CENTERS.size()):
+		var center := CLUSTER_CENTERS[ci]
+		var cells_list: Array[Vector2i] = []
+		for off in [Vector2i(-1, 0), Vector2i(1, 0)]:
+			var c: Vector2i = center + off
+			cells_list.append(c)
+			resource_cells.append(c)
+		clusters.append({
+			"center": center,
+			"cells": cells_list,
+			"guarded": ci == 2 or ci == 3,
+			"start_team": -1,
+		})
+	# One healing and one defensive special point, one near each side of the map.
+	var types := [GameData.SPECIAL_HEAL, GameData.SPECIAL_DEFENSE]
+	for si in range(SPECIAL_CENTERS.size()):
+		special_defs.append({"cell": SPECIAL_CENTERS[si], "type": types[si]})
+
+func _register_no_build() -> void:
+	for c in resource_cells:
+		if in_bounds(c):
+			no_build[idx(c)] = 1
+	for sd in special_defs:
+		var center: Vector2i = sd["cell"]
+		for y in range(center.y - 3, center.y + 4):
+			for x in range(center.x - 3, center.x + 4):
+				var c := Vector2i(x, y)
+				if in_bounds(c) and (c - center).length_squared() <= 9:
+					no_build[idx(c)] = 1
+
+func _ensure_connectivity() -> void:
+	var targets: Array[Vector2i] = [S_ENEMY]
+	targets.append_array(CLUSTER_CENTERS)
+	targets.append_array(SPECIAL_CENTERS)
+	for cc in CLUSTER_CENTERS:
+		targets.append(cc + Vector2i(-1, 0))
+		targets.append(cc + Vector2i(1, 0))
+	targets.append(S_ALLY + Vector2i(-2, 0))
+	targets.append(S_ALLY + Vector2i(2, -1))
+	targets.append(S_ALLY + Vector2i(0, 2))
+	targets.append(S_ENEMY + Vector2i(2, 0))
+	targets.append(S_ENEMY + Vector2i(-2, 1))
+	targets.append(S_ENEMY + Vector2i(0, -2))
+	targets.append_array(ramp_cells)
+	for target in targets:
+		if not in_bounds(target):
+			continue
+		if _reachable(S_ALLY, target):
+			continue
+		_carve_l_path(S_ALLY, target)
+	# High ground must be connected through its ramps.
+	for hc in high_cells:
+		if not in_bounds(hc):
+			continue
+		if _reachable(S_ALLY, hc):
+			continue
+		_carve_l_path(S_ALLY, hc)
+	# Final guarantee for all start points.
+	for target in [S_ENEMY] + CLUSTER_CENTERS + SPECIAL_CENTERS:
+		if not _reachable(S_ALLY, target):
+			_carve_l_path(S_ALLY, target)
+
+func _reachable(start: Vector2i, goal: Vector2i) -> bool:
+	if start == goal:
+		return is_walkable(start, true)
+	if not is_walkable(start, true) or not is_walkable(goal, true):
+		return false
+	var visited := PackedByteArray()
+	visited.resize(N)
+	visited.fill(0)
+	var queue: Array[Vector2i] = [start]
+	visited[idx(start)] = 1
+	var head := 0
+	while head < queue.size():
+		var c: Vector2i = queue[head]
+		head += 1
+		if c == goal:
+			return true
+		for d in DIRS:
+			var n := c + d
+			if not in_bounds(n):
+				continue
+			var ni := idx(n)
+			if visited[ni] != 0:
+				continue
+			if not can_step(c, n):
+				continue
+			visited[ni] = 1
+			queue.append(n)
+	return false
+
+func _carve_l_path(a: Vector2i, b: Vector2i) -> void:
+	var horizontal_first := rng.randf() < 0.5
+	var cur := a
+	var points: Array[Vector2i] = []
+	if horizontal_first:
+		var step_x := 1 if b.x >= a.x else -1
+		for x in range(a.x, b.x + step_x, step_x):
+			points.append(Vector2i(x, a.y))
+		var step_y := 1 if b.y >= a.y else -1
+		for y in range(a.y, b.y + step_y, step_y):
+			points.append(Vector2i(b.x, y))
+	else:
+		var step_y := 1 if b.y >= a.y else -1
+		for y in range(a.y, b.y + step_y, step_y):
+			points.append(Vector2i(a.x, y))
+		var step_x := 1 if b.x >= a.x else -1
+		for x in range(a.x, b.x + step_x, step_x):
+			points.append(Vector2i(x, b.y))
+	for p in points:
+		if not in_bounds(p):
+			continue
+		var i := idx(p)
+		if cells[i] == HIGH or cells[i] == RAMP or cells[i] == OBSTACLE:
+			cells[i] = GROUND
+	# A one-cell corridor can be impossible for diagonal steps at corners; make
+	# the cells on either side of each corridor cell passable as well.
+	for p in points:
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var n: Vector2i = p + d
+			if in_bounds(n) and cells[idx(n)] == OBSTACLE:
+				cells[idx(n)] = GROUND
+func _rebuild_terrain_lists() -> void:
+	high_cells.clear()
+	ramp_cells.clear()
+	for y in range(SIZE):
+		for x in range(SIZE):
+			var c := Vector2i(x, y)
+			var t := cells[idx(c)]
+			if t == HIGH:
+				high_cells.append(c)
+			elif t == RAMP:
+				ramp_cells.append(c)
+
+func reachable_cells_from(start: Vector2i) -> PackedByteArray:
+	var visited := PackedByteArray()
+	visited.resize(N)
+	visited.fill(0)
+	if not is_walkable(start, true):
+		return visited
+	var queue: Array[Vector2i] = [start]
+	visited[idx(start)] = 1
+	var head := 0
+	while head < queue.size():
+		var c: Vector2i = queue[head]
+		head += 1
+		for d in DIRS:
+			var n := c + d
+			if not in_bounds(n):
+				continue
+			var ni := idx(n)
+			if visited[ni] != 0:
+				continue
+			if not can_step(c, n):
+				continue
+			visited[ni] = 1
+			queue.append(n)
+	return visited
+
+func validate() -> bool:
+	var seen := reachable_cells_from(S_ALLY)
+	for target in [S_ENEMY] + CLUSTER_CENTERS + SPECIAL_CENTERS:
+		if seen[idx(target)] == 0:
+			return false
+	for rc in resource_cells:
+		if seen[idx(rc)] == 0:
+			return false
+	return true
+
+func terrain_counts() -> Dictionary:
+	var counts := {GROUND: 0, HIGH: 0, RAMP: 0, OBSTACLE: 0}
+	for v in cells:
+		counts[int(v)] = counts.get(int(v), 0) + 1
+	return counts

@@ -1,0 +1,289 @@
+class_name Building
+extends Entity
+
+var building_kind: String = "hq"
+var barracks_type: String = ""
+var top_left: Vector2i = Vector2i.ZERO
+var constructing: bool = true
+var build_progress: float = 0.0
+var build_time: float = 30.0
+var upgrade_level: int = 0
+var upgrading: bool = false
+var upgrade_timer: float = 0.0
+var upgrade_total: float = 20.0
+var queue_units: Array[String] = []
+var train_progress: float = 0.0
+var train_total: float = 0.0
+var rally_point: Vector3 = Vector3.ZERO
+var has_rally_point: bool = false
+var attack_cd: float = 0.0
+var target: Entity = null
+var target_scan_timer: float = 0.0
+var atk_damage: float = 0.0
+var atk_range: float = 0.0
+var atk_interval: float = 1.2
+var visual: Node3D = null
+var status_light: MeshInstance3D = null
+var hq_cell: Vector2i = Vector2i.ZERO
+
+func setup(p_game: Node, p_team: int, kind: String, p_top_left: Vector2i, p_barracks_type: String = "") -> void:
+	game = p_game
+	team = p_team
+	building_kind = kind
+	barracks_type = p_barracks_type
+	top_left = p_top_left
+	cell = p_top_left
+	is_building_entity = true
+	entity_type = kind
+	var center: Vector3 = game.map_data.footprint_center(kind, top_left)
+	center.y = game.map_data.height_at_world(center)
+	position = center
+	name = "Building_%s_%d_%d_%d" % [kind, team, top_left.x, top_left.y]
+	match kind:
+		"hq":
+			max_hp = float(GameData.HQ["hp"])
+			radius = float(GameData.HQ["radius"])
+			build_time = float(GameData.HQ["build_time"])
+			entity_label = String(GameData.HQ["name"])
+			hq_cell = top_left
+			atk_damage = float(GameData.HQ["damage"])
+			atk_range = float(GameData.HQ["range"])
+			atk_interval = float(GameData.HQ["interval"])
+		"barracks":
+			max_hp = float(GameData.BARRACKS["hp"])
+			radius = float(GameData.BARRACKS["radius"])
+			build_time = float(GameData.BARRACKS["build_time"])
+			entity_label = "%s兵营" % GameData.unit_label(barracks_type)
+		"tower":
+			max_hp = float(GameData.TOWER["hp"])
+			radius = float(GameData.TOWER["radius"])
+			build_time = float(GameData.TOWER["build_time"])
+			entity_label = String(GameData.TOWER["name"])
+			atk_damage = float(GameData.TOWER["damage"])
+			atk_range = float(GameData.TOWER["range"])
+			atk_interval = float(GameData.TOWER["interval"])
+	hp = max_hp
+	_build_visual()
+	game.map_data.set_footprint(kind, top_left, team + 1)
+
+func _build_visual() -> void:
+	if game != null and not game.visual_enabled:
+		visual = null
+		return
+	visual = Node3D.new()
+	visual.name = "Visual"
+	add_child(visual)
+	var col := GameData.team_color(team)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col.darkened(0.1)
+	mat.roughness = 0.65
+	var roof := StandardMaterial3D.new()
+	roof.albedo_color = col.lightened(0.25)
+	roof.roughness = 0.5
+	var stone := StandardMaterial3D.new()
+	stone.albedo_color = Color(0.42, 0.43, 0.44)
+	stone.roughness = 0.95
+	var glow := StandardMaterial3D.new()
+	glow.albedo_color = Color(0.2, 0.2, 0.2)
+	glow.emission_enabled = true
+	glow.emission = Color(0, 0, 0)
+
+	match building_kind:
+		"hq":
+			_add_box(Vector3(7.4, 1.0, 7.4), Vector3(0, 0.5, 0), stone)
+			_add_box(Vector3(5.6, 3.0, 5.6), Vector3(0, 2.4, 0), mat)
+			var roof_mesh := PrismMesh.new()
+			roof_mesh.size = Vector3(6.6, 1.8, 6.6)
+			roof_mesh.left_to_right = 0.5
+			var roof_node := MeshInstance3D.new()
+			roof_node.mesh = roof_mesh
+			roof_node.position = Vector3(0, 4.8, 0)
+			roof_node.material_override = roof
+			visual.add_child(roof_node)
+			_add_cylinder(0.14, 0.14, 3.0, Vector3(0, 6.9, 0), roof)
+			_add_box(Vector3(1.5, 0.9, 0.08), Vector3(0.8, 7.9, 0), roof)
+		"barracks":
+			_add_box(Vector3(6.6, 1.0, 6.6), Vector3(0, 0.5, 0), stone)
+			_add_box(Vector3(4.9, 2.2, 5.1), Vector3(0, 2.0, 0), mat)
+			var roof_mesh := PrismMesh.new()
+			roof_mesh.size = Vector3(5.8, 1.4, 5.8)
+			roof_mesh.left_to_right = 0.5
+			var roof_node := MeshInstance3D.new()
+			roof_node.mesh = roof_mesh
+			roof_node.position = Vector3(0, 3.7, 0)
+			roof_node.material_override = roof
+			visual.add_child(roof_node)
+			var bcol := GameData.UNITS[barracks_type].get("color", col) as Color
+			var bmat := StandardMaterial3D.new()
+			bmat.albedo_color = bcol
+			bmat.emission_enabled = true
+			bmat.emission = bcol * 0.3
+			_add_cylinder(0.42, 0.42, 0.45, Vector3(0, 2.8, 2.7), bmat)
+		"tower":
+			_add_cylinder(2.0, 2.3, 1.0, Vector3(0, 0.5, 0), stone)
+			_add_cylinder(1.15, 1.5, 3.4, Vector3(0, 2.6, 0), mat)
+			_add_cylinder(1.6, 1.25, 0.9, Vector3(0, 4.7, 0), roof)
+			_add_cylinder(0.5, 0.5, 1.0, Vector3(0, 5.6, 0), roof)
+
+	status_light = MeshInstance3D.new()
+	var light_mesh := SphereMesh.new()
+	light_mesh.radius = 0.28
+	light_mesh.height = 0.56
+	status_light.mesh = light_mesh
+	status_light.position = Vector3(0, 6.2 if building_kind != "tower" else 5.2, 0)
+	status_light.material_override = glow
+	visual.add_child(status_light)
+	_update_status_light()
+	if constructing:
+		visual.scale = Vector3(0.7, 0.55, 0.7)
+
+func _add_box(size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	m.mesh = mesh
+	m.position = pos
+	m.material_override = mat
+	visual.add_child(m)
+	return m
+
+func _add_cylinder(top_r: float, bottom_r: float, height: float, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = top_r
+	mesh.bottom_radius = bottom_r
+	mesh.height = height
+	m.mesh = mesh
+	m.position = pos
+	m.material_override = mat
+	visual.add_child(m)
+	return m
+
+func _update_status_light() -> void:
+	if status_light == null:
+		return
+	var mat := status_light.material_override as StandardMaterial3D
+	if mat == null:
+		return
+	if constructing:
+		mat.albedo_color = Color(1.0, 0.55, 0.15)
+		mat.emission = Color(1.0, 0.45, 0.1) * 1.5
+	elif upgrading:
+		mat.albedo_color = Color(1.0, 0.85, 0.25)
+		mat.emission = Color(1.0, 0.75, 0.2) * 1.5
+	elif building_kind == "barracks" and queue_units.size() > 0:
+		mat.albedo_color = Color(0.3, 1.0, 0.45)
+		mat.emission = Color(0.2, 0.9, 0.35) * 1.4
+	else:
+		mat.albedo_color = Color(0.25, 0.26, 0.26)
+		mat.emission = Color(0, 0, 0)
+
+func is_active() -> bool:
+	return alive and not constructing
+
+func income_multiplier() -> float:
+	return 1.0 + 0.25 * float(upgrade_level)
+
+func get_next_upgrade_cost() -> float:
+	if upgrade_level >= GameData.HQ["upgrade_costs"].size():
+		return -1.0
+	return float(GameData.HQ["upgrade_costs"][upgrade_level])
+
+func get_barracks_unit_type() -> String:
+	return barracks_type
+
+func add_train_order(unit_type: String) -> void:
+	if building_kind != "barracks":
+		return
+	queue_units.append(unit_type)
+	if queue_units.size() == 1:
+		train_total = float(GameData.unit_stats(unit_type).get("train_time", 15.0))
+		train_progress = 0.0
+	_update_status_light()
+
+func _process_step(dt: float) -> void:
+	if not alive:
+		return
+	if constructing:
+		build_progress = minf(1.0, build_progress + dt / maxf(0.01, build_time))
+		if visual != null:
+			var s := 0.7 + 0.3 * build_progress
+			visual.scale = Vector3(s, 0.55 + 0.45 * build_progress, s)
+		if build_progress >= 1.0:
+			constructing = false
+			if visual != null:
+				visual.scale = Vector3.ONE
+			_update_status_light()
+			game.on_building_complete(self)
+		return
+
+	if hp < max_hp:
+		hp = minf(max_hp, hp + maxf(1.5, max_hp * 0.0025) * dt)
+
+	if upgrading:
+		upgrade_timer -= dt
+		if upgrade_timer <= 0.0:
+			upgrading = false
+			upgrade_level += 1
+			upgrade_timer = 0.0
+			_update_status_light()
+			game.on_hq_upgraded(self)
+
+	if building_kind == "barracks":
+		_update_production(dt)
+	elif building_kind == "tower" or building_kind == "hq":
+		_update_tower(dt)
+
+func _update_production(dt: float) -> void:
+	if queue_units.is_empty():
+		return
+	if game.get_team_unit_count(team) >= GameData.UNIT_CAP:
+		return
+	train_total = float(GameData.unit_stats(queue_units[0]).get("train_time", 15.0))
+	train_progress += dt
+	if train_progress >= train_total:
+		var completed: String = String(queue_units.pop_front())
+		train_progress = 0.0
+		game.spawn_unit_from_barracks(self, completed)
+		if queue_units.size() > 0:
+			train_total = float(GameData.unit_stats(queue_units[0]).get("train_time", 15.0))
+		_update_status_light()
+
+func _update_tower(dt: float) -> void:
+	attack_cd = maxf(0.0, attack_cd - dt)
+	target_scan_timer -= dt
+	if target != null:
+		if not is_instance_valid(target) or not target.alive or horizontal_distance_to(target) > atk_range + target.radius:
+			target = null
+	if target == null and target_scan_timer <= 0.0:
+		target_scan_timer = 0.25
+		target = game.find_nearest_enemy(self, atk_range, true, false)
+	if target != null and horizontal_distance_to(target) <= atk_range + target.radius:
+		if attack_cd <= 0.0:
+			attack_cd = atk_interval
+			game.building_perform_attack(self, target)
+
+func finish_now() -> void:
+	constructing = false
+	build_progress = 1.0
+	if visual != null:
+		visual.scale = Vector3.ONE
+	_update_status_light()
+
+func start_upgrade() -> bool:
+	if building_kind != "hq" or constructing or upgrading:
+		return false
+	if upgrade_level >= GameData.HQ["upgrade_costs"].size():
+		return false
+	upgrading = true
+	upgrade_total = float(GameData.HQ["upgrade_time"])
+	upgrade_timer = upgrade_total
+	_update_status_light()
+	return true
+
+func set_rally(pos: Vector3) -> void:
+	rally_point = Vector3(pos.x, 0.0, pos.z)
+	has_rally_point = true
+
+func get_spawn_cell() -> Vector2i:
+	return cell

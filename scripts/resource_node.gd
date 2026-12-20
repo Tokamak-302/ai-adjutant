@@ -1,0 +1,68 @@
+class_name ResourceNode
+extends Node3D
+
+var team: int = -1
+var cell: Vector2i = Vector2i.ZERO
+var game: Node = null
+var base_income: float = 2.875
+var crystal: MeshInstance3D = null
+var pad: MeshInstance3D = null
+
+func setup(node_cell: Vector2i, owner_team: int, world_pos: Vector3) -> void:
+	cell = node_cell
+	team = owner_team
+	position = world_pos
+	name = "Resource_%d_%d" % [cell.x, cell.y]
+	_build_visual()
+
+func _build_visual() -> void:
+	if game != null and not game.visual_enabled:
+		return
+	pad = MeshInstance3D.new()
+	var pad_mesh := CylinderMesh.new()
+	pad_mesh.top_radius = 2.0
+	pad_mesh.bottom_radius = 2.2
+	pad_mesh.height = 0.25
+	pad.mesh = pad_mesh
+	pad.position.y = 0.08
+	var pad_mat := StandardMaterial3D.new()
+	pad_mat.albedo_color = Color(0.28, 0.29, 0.30)
+	pad_mat.roughness = 0.95
+	pad.material_override = pad_mat
+	add_child(pad)
+
+	crystal = MeshInstance3D.new()
+	var prism := PrismMesh.new()
+	prism.left_to_right = 0.7
+	prism.size = Vector3(1.5, 2.6, 1.5)
+	crystal.mesh = prism
+	crystal.position.y = 1.4
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = _owner_color()
+	mat.roughness = 0.35
+	mat.emission_enabled = true
+	mat.emission = _owner_color() * 0.5
+	crystal.material_override = mat
+	add_child(crystal)
+	_update_visual()
+
+func _owner_color() -> Color:
+	if team == GameData.TEAM_ALLY:
+		return Color(0.35, 0.72, 1.0)
+	if team == GameData.TEAM_ENEMY:
+		return Color(1.0, 0.42, 0.28)
+	return Color(0.78, 0.80, 0.68)
+
+func set_team(new_team: int) -> void:
+	if team == new_team:
+		return
+	team = new_team
+	_update_visual()
+
+func _update_visual() -> void:
+	if crystal == null:
+		return
+	var mat := crystal.material_override as StandardMaterial3D
+	if mat != null:
+		mat.albedo_color = _owner_color()
+		mat.emission = _owner_color() * 0.5

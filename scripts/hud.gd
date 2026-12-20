@@ -28,10 +28,10 @@ const C_RED := Color(1.00, 0.36, 0.32)
 const C_ALLY := Color(0.28, 0.64, 1.00)
 
 const PING_DESCRIPTIONS := {
-	"attack": "让集结点已编队的进攻编队攻向这里；后续兵力仍留在集结点。",
-	"all_in": "让进攻编队全员压上，之后生产的部队也加入这次进攻。",
-	"defend": "守住这片区域；基地附近会补防御塔，基地外可能取消进攻回防。",
-	"rally": "把集结点改到这里，部队会向此处靠拢并重新编队。",
+	"attack": "让当前可派出的部队组成进攻编队，攻向这里；后续新兵仍优先前往集结点。",
+	"all_in": "让进攻编队全员压上；没有集结指令时，后续生产的部队也加入这次进攻。",
+	"defend": "让 AI 在这里补一座防御塔；不会调动部队，也不会改变进攻或撤退计划。",
+	"rally": "把集结点设在这里并长期保留，直到你取消；新兵优先前往这里，已出发的进攻编队不受影响。",
 	"retreat": "让当前进攻编队按波次撤到指定位置，全员到达才算完成。",
 	"scout": "派狼骑斥候去这里侦察。",
 	"expand": "点击中立资源点附近，让 AI 新建一座总部。",
@@ -558,7 +558,7 @@ func _build_help_overlay() -> void:
 	help_overlay.add_child(center)
 	_full_rect(center)
 	var panel: PanelContainer = PanelContainer.new()
-	panel.custom_minimum_size = Vector2(860.0, 0.0)
+	panel.custom_minimum_size = Vector2(1000.0, 0.0)
 	_apply_panel(panel, Color(0.055, 0.075, 0.100, 0.98), C_ACCENT, 12, 28, 24)
 	center.add_child(panel)
 	var column: VBoxContainer = VBoxContainer.new()
@@ -570,11 +570,11 @@ func _build_help_overlay() -> void:
 	body.bbcode_enabled = true
 	body.fit_content = true
 	body.scroll_active = false
-	body.custom_minimum_size = Vector2(800.0, 0.0)
+	body.custom_minimum_size = Vector2(940.0, 0.0)
 	body.add_theme_font_size_override("normal_font_size", 15)
 	body.add_theme_font_size_override("bold_font_size", 15)
 	body.add_theme_color_override("default_color", C_TEXT)
-	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。\n[color=#ffd27a]进攻[/color] 已编队部队攻向这里　[color=#ff9a6a]全员[/color] 后续兵力也加入　[color=#7fd6ff]防守[/color] 守住这片区域\n[color=#ffe36a]集结[/color] 改变集结点　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：只有集结点已编队的部队会出发；后续兵力留在集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。基地外的防守指令可能让 AI 取消进攻回防，也可能因为离进攻点更近而被拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择 AI 盟友的单位或建筑（不影响微操）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方全部总部被毁。\n敌军首波在 03:00 出动，之后每 2 分钟一波。[/color]"
+	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在附近已有防御塔或不在总部建造范围内时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位或建筑查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方全部总部被毁。\n敌军首波在 03:00 出动，之后每 2 分钟一波。[/color]"
 	column.add_child(body)
 	var button_row: HBoxContainer = HBoxContainer.new()
 	button_row.alignment = BoxContainer.ALIGNMENT_END
@@ -684,9 +684,9 @@ func _build_start_overlay() -> void:
 	column.add_child(grid)
 	var cards: Array[Array] = [
 		["8 种战略指令", "进攻 · 全员 · 防守 · 集结 · 撤退 · 侦察 · 扩张 · 产能\n左键地图落点，右键取消；指令会显示接受或拒绝理由。"],
-		["编队波次", "进攻和撤退按已编队部队执行；全员进攻会让后续生产的部队也加入进攻编队。"],
+		["编队波次", "进攻和撤退按已编队部队执行；集结指令会保留到取消，新兵优先前往集结点，已出发的编队不受影响。"],
 		["AI 自主运营", "经济、造兵、侦察、攻防、回防、换家与特殊点全部自行决策，人类不能直接微操。"],
-		["读图与选中", "左键点选或拖框查看 AI 盟友的单位和建筑；不影响 AI。WASD、屏幕边缘、滚轮可移动镜头。"],
+		["读图与选中", "左键点选或拖框查看任意阵营的单位和建筑；不影响 AI。WASD、屏幕边缘、滚轮可移动镜头。"],
 	]
 	for card_data in cards:
 		var card: PanelContainer = PanelContainer.new()

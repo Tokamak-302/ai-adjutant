@@ -425,6 +425,8 @@ func _debug_select(mode: String) -> void:
 	var units: Array = []
 	var buildings: Array = []
 	for entry in _candidate_entities():
+		if entry.team != Game.AI_TEAM:
+			continue
 		if entry is Unit:
 			units.append(entry)
 		else:
@@ -476,11 +478,11 @@ func _candidate_entities() -> Array:
 		return result
 	for entry in game.units:
 		var unit: Unit = entry
-		if is_instance_valid(unit) and unit.alive and unit.team == Game.AI_TEAM:
+		if is_instance_valid(unit) and unit.alive:
 			result.append(unit)
 	for entry in game.buildings:
 		var building: Building = entry
-		if is_instance_valid(building) and building.alive and building.team == Game.AI_TEAM:
+		if is_instance_valid(building) and building.alive:
 			result.append(building)
 	return result
 

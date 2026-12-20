@@ -29,17 +29,19 @@ func _run() -> void:
 	var production_ping: Dictionary = _ping_by_id(production)
 	_check("production accepted", String(production_ping.get("status", "")) == "accepted", "status=%s reason=%s type=%s" % [str(production_ping.get("status", "")), str(production_ping.get("reason", "")), str(production_ping.get("barracks_type", ""))])
 
-	# 2. Defend ping, then replace it with another defend ping.
-	var defend_one: Dictionary = _ping("defend", map.cell_to_world(Vector2i(14, 22), true))
+	# 2. Defend ping parses as a tower request and must not become a troop goal.
+	var goal_before_defend: String = String(_ai.current_goal.get("mode", ""))
+	var defend_point: Vector3 = _find_defend_point(ally_hq)
+	if defend_point == Vector3.ZERO:
+		_failures += 1
+		print("FAIL: no valid near-base defend point")
+		return
+	var defend_one: Dictionary = _ping("defend", defend_point)
 	_advance(1.2)
 	var defend_one_ping: Dictionary = _ping_by_id(defend_one)
-	_check("defend accepted", String(defend_one_ping.get("status", "")) == "accepted", "status=%s reason=%s" % [str(defend_one_ping.get("status", "")), str(defend_one_ping.get("reason", ""))])
-	_check("defend becomes current goal", String(_ai.current_goal.get("source", "")) == "ping", "goal=%s source=%s" % [str(_ai.current_goal.get("mode", "")), str(_ai.current_goal.get("source", ""))])
-	var defend_two: Dictionary = _ping("defend", map.cell_to_world(Vector2i(16, 24), true))
-	_advance(1.2)
-	_check("second defend replaces first", String(_ping_by_id(defend_one).get("status", "")) == "replaced" and String(_ping_by_id(defend_two).get("status", "")) == "accepted", "first=%s second=%s" % [str(_ping_by_id(defend_one).get("status", "")), str(_ping_by_id(defend_two).get("status", ""))])
-	# Defend outranks rally by design, so clear the defend directive first.
-	_game.cancel_ping(int(defend_two.get("id", 0)))
+	_check("defend accepted", String(defend_one_ping.get("status", "")) in ["accepted", "completed"], "status=%s reason=%s" % [str(defend_one_ping.get("status", "")), str(defend_one_ping.get("reason", ""))])
+	_check("defend does not become the troop goal", String(_ai.current_goal.get("mode", "")) == goal_before_defend, "before=%s goal=%s source=%s" % [goal_before_defend, str(_ai.current_goal.get("mode", "")), str(_ai.current_goal.get("source", ""))])
+	_game.cancel_ping(int(defend_one.get("id", 0)))
 	_advance(1.0)
 
 	# 3. Rally ping.
@@ -47,7 +49,7 @@ func _run() -> void:
 	_advance(1.2)
 	var rally_ping: Dictionary = _ping_by_id(rally)
 	_check("rally accepted", String(rally_ping.get("status", "")) == "accepted", "status=%s reason=%s" % [str(rally_ping.get("status", "")), str(rally_ping.get("reason", ""))])
-	_check("rally becomes current goal", String(_ai.current_goal.get("mode", "")) == "gather" and String(_ai.current_goal.get("source", "")) == "ping", "goal=%s source=%s" % [str(_ai.current_goal.get("mode", "")), str(_ai.current_goal.get("source", ""))])
+	_check("rally drives the persistent gather goal", String(_ai.current_goal.get("mode", "")) == "gather" and String(_ai.current_goal.get("label", "")).contains("长期集结"), "goal=%s source=%s label=%s" % [str(_ai.current_goal.get("mode", "")), str(_ai.current_goal.get("source", "")), str(_ai.current_goal.get("label", ""))])
 
 	# 4. Retreat ping.
 	var retreat: Dictionary = _ping("retreat", ally_hq)
@@ -55,8 +57,8 @@ func _run() -> void:
 	var retreat_ping: Dictionary = _ping_by_id(retreat)
 	_check("retreat accepted", String(retreat_ping.get("status", "")) == "accepted", "status=%s reason=%s" % [str(retreat_ping.get("status", "")), str(retreat_ping.get("reason", ""))])
 	_check("retreat becomes current goal", String(_ai.current_goal.get("mode", "")) == "retreat" and String(_ai.current_goal.get("source", "")) == "ping", "goal=%s source=%s" % [str(_ai.current_goal.get("mode", "")), str(_ai.current_goal.get("source", ""))])
-	# An active retreat blocks new attack orders and occupies the whole field army;
-	# clear it before testing other ping types.
+	# Clear the retreat before testing the remaining ping types (a new attack ping
+	# can now also supersede it, which is covered by the formation tests).
 	_game.cancel_ping(int(retreat.get("id", 0)))
 	_advance(1.0)
 
@@ -83,12 +85,9 @@ func _run() -> void:
 	var expand_near_ping: Dictionary = _ping_by_id(expand_near)
 	_check("scouted expand accepted", String(expand_near_ping.get("status", "")) == "accepted", "status=%s reason=%s" % [str(expand_near_ping.get("status", "")), str(expand_near_ping.get("reason", ""))])
 
-	# 7. Attack ping at the enemy HQ. A wave formation needs units at the staging
-	# point (or an already active attack group) before it accepts.
-	var waited_attack: float = 0.0
-	while waited_attack < 60.0 and _ai.squad_state != "attacking" and _ai._staging_units().size() < 8:
-		_advance(1.0)
-		waited_attack += 1.0
+	# 7. Attack ping at the enemy HQ. The order is accepted whenever any available
+	# field unit (other than the active scout) can path to the target; it no longer
+	# requires a full staging formation first.
 	var attack: Dictionary = _ping("attack", enemy_hq)
 	_advance(1.2)
 	var attack_ping: Dictionary = _ping_by_id(attack)
@@ -123,6 +122,21 @@ func check_known_and_expand(neutral_center: Vector3, label: String) -> void:
 	if not known:
 		_failures += 1
 		print("FAIL: cluster 2 was not scouted in time")
+
+func _find_defend_point(center: Vector3) -> Vector3:
+	var map: MapData = _game.map_data
+	for radius in [14.0, 16.0, 12.0, 10.0]:
+		for k in range(12):
+			var angle: float = TAU * float(k) / 12.0
+			var pos: Vector3 = map.cell_to_world(map.nearest_walkable(map.world_to_cell(center + Vector3(cos(angle), 0.0, sin(angle)) * radius), true), true)
+			if not _ai._within_build_range(pos):
+				continue
+			if _ai._has_tower_near(pos, 9.0):
+				continue
+			if _ai._find_tower_site(pos).x < 0:
+				continue
+			return pos
+	return Vector3.ZERO
 
 func _ping(ping_type: String, pos: Vector3) -> Dictionary:
 	var result: Dictionary = _game.player_ping(ping_type, pos)

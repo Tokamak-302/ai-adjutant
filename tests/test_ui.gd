@@ -53,9 +53,35 @@ func _run() -> void:
 		return
 	var boxed: Array = scene._entities_in_screen_rect(Rect2(Vector2.ZERO, scene.get_viewport().get_visible_rect().size))
 	if boxed.is_empty():
-		_fail("a full-screen drag selection should select ally entities")
+		_fail("a full-screen drag selection should select visible entities")
 		return
-	print("PASS entity picking and drag-box collection")
+	var candidates: Array = scene._candidate_entities()
+	var has_other_team: bool = false
+	for candidate in candidates:
+		if (candidate as Entity).team != 0:
+			has_other_team = true
+			break
+	if not has_other_team:
+		_fail("selection candidates should include enemy and neutral entities")
+		return
+	var inspect_target: Entity = null
+	for building in scene.game.get_team_buildings(1):
+		inspect_target = building
+		break
+	if inspect_target == null:
+		for neutral_unit in scene.game.get_team_units(2):
+			inspect_target = neutral_unit
+			break
+	if inspect_target == null:
+		_fail("expected an enemy or neutral entity to inspect")
+		return
+	scene.hud.set_selection([inspect_target])
+	await process_frame
+	if not scene.hud.selection_panel.visible or not scene.hud.selection_text.text.contains("黑棘城邦"):
+		_fail("enemy selection should show its detailed info panel")
+		return
+	scene.hud.clear_selection()
+	print("PASS entity picking and drag-box collection; enemy/neutral selection allowed")
 
 	scene._debug_select("multi")
 	if not scene.hud.selection_panel.visible:

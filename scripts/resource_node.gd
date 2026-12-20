@@ -4,7 +4,7 @@ extends Node3D
 var team: int = -1
 var cell: Vector2i = Vector2i.ZERO
 var game: Node = null
-var base_income: float = 2.875
+var base_income: float = 2.25
 var crystal: MeshInstance3D = null
 var pad: MeshInstance3D = null
 

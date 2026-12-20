@@ -87,38 +87,71 @@ func _build_visual() -> void:
 	glow.albedo_color = Color(0.2, 0.2, 0.2)
 	glow.emission_enabled = true
 	glow.emission = Color(0, 0, 0)
+	var beacon := StandardMaterial3D.new()
+	beacon.albedo_color = col.lightened(0.32)
+	beacon.emission_enabled = true
+	beacon.emission = col * 1.6
+	beacon.roughness = 0.4
+	var gold := StandardMaterial3D.new()
+	gold.albedo_color = Color(0.76, 0.62, 0.30)
+	gold.metallic = 0.35
+	gold.roughness = 0.45
 
 	match building_kind:
 		"hq":
-			_add_box(Vector3(7.4, 1.0, 7.4), Vector3(0, 0.5, 0), stone)
-			_add_box(Vector3(5.6, 3.0, 5.6), Vector3(0, 2.4, 0), mat)
-			var roof_mesh := PrismMesh.new()
-			roof_mesh.size = Vector3(6.6, 1.8, 6.6)
-			roof_mesh.left_to_right = 0.5
-			var roof_node := MeshInstance3D.new()
-			roof_node.mesh = roof_mesh
-			roof_node.position = Vector3(0, 4.8, 0)
-			roof_node.material_override = roof
-			visual.add_child(roof_node)
-			_add_cylinder(0.14, 0.14, 3.0, Vector3(0, 6.9, 0), roof)
-			_add_box(Vector3(1.5, 0.9, 0.08), Vector3(0.8, 7.9, 0), roof)
+			# Headquarters: round tiered citadel with a tall conical roof, spire,
+			# corner pylons and team-colored beacon orbs. Its silhouette is tall
+			# and vertical, unlike the long low barracks halls and slim towers.
+			_add_cylinder(4.4, 4.8, 0.5, Vector3(0, 0.25, 0), stone)
+			_add_cylinder(3.7, 4.1, 0.7, Vector3(0, 0.85, 0), mat)
+			_add_cylinder(3.0, 3.4, 0.7, Vector3(0, 1.55, 0), roof)
+			_add_cylinder(2.1, 2.5, 3.2, Vector3(0, 3.4, 0), mat)
+			_add_cylinder(2.6, 2.6, 0.28, Vector3(0, 4.85, 0), gold)
+			_add_cylinder(0.18, 3.1, 2.4, Vector3(0, 7.1, 0), roof)
+			_add_cylinder(0.12, 0.12, 2.6, Vector3(0, 9.4, 0), gold)
+			_add_sphere(0.42, Vector3(0, 10.95, 0), beacon)
+			for px in [-2.85, 2.85]:
+				for pz in [-2.85, 2.85]:
+					_add_cylinder(0.32, 0.42, 1.9, Vector3(px, 1.45, pz), mat)
+					_add_cylinder(0.46, 0.46, 0.22, Vector3(px, 2.5, pz), gold)
+					_add_sphere(0.22, Vector3(px, 2.75, pz), beacon)
+			# Hanging banners and a bright entrance core make the HQ read as the
+			# main command building from any camera angle.
+			_add_box(Vector3(0.16, 1.5, 0.8), Vector3(2.48, 3.4, 0), roof)
+			_add_box(Vector3(0.16, 1.5, 0.8), Vector3(-2.48, 3.4, 0), roof)
+			_add_box(Vector3(0.8, 1.5, 0.16), Vector3(0, 3.4, 2.48), roof)
+			_add_box(Vector3(0.8, 1.5, 0.16), Vector3(0, 3.4, -2.48), roof)
+			_add_box(Vector3(1.7, 2.3, 0.35), Vector3(0, 1.3, 2.55), stone)
+			_add_box(Vector3(1.1, 1.8, 0.18), Vector3(0, 1.2, 2.78), roof)
+			_add_sphere(0.34, Vector3(0, 3.15, 2.5), beacon)
 		"barracks":
-			_add_box(Vector3(6.6, 1.0, 6.6), Vector3(0, 0.5, 0), stone)
-			_add_box(Vector3(4.9, 2.2, 5.1), Vector3(0, 2.0, 0), mat)
+			# Barracks: long low gabled hall with a front awning, type-colored
+			# circular emblem, side flag and training-yard silhouette.
+			_add_box(Vector3(7.2, 0.5, 5.4), Vector3(0, 0.25, 0), stone)
+			_add_box(Vector3(6.0, 2.3, 4.1), Vector3(0, 1.55, 0), mat)
 			var roof_mesh := PrismMesh.new()
-			roof_mesh.size = Vector3(5.8, 1.4, 5.8)
+			roof_mesh.size = Vector3(6.6, 1.7, 4.7)
 			roof_mesh.left_to_right = 0.5
 			var roof_node := MeshInstance3D.new()
 			roof_node.mesh = roof_mesh
-			roof_node.position = Vector3(0, 3.7, 0)
+			roof_node.position = Vector3(0, 3.55, 0)
 			roof_node.material_override = roof
 			visual.add_child(roof_node)
-			var bcol := GameData.UNITS[barracks_type].get("color", col) as Color
+			_add_box(Vector3(2.6, 0.22, 1.2), Vector3(0, 2.85, 2.45), roof)
+			_add_cylinder(0.13, 0.13, 2.4, Vector3(-0.95, 1.45, 2.75), stone)
+			_add_cylinder(0.13, 0.13, 2.4, Vector3(0.95, 1.45, 2.75), stone)
+			var bcol := GameData.UNITS.get(barracks_type, {}).get("color", col) as Color
 			var bmat := StandardMaterial3D.new()
 			bmat.albedo_color = bcol
 			bmat.emission_enabled = true
-			bmat.emission = bcol * 0.3
-			_add_cylinder(0.42, 0.42, 0.45, Vector3(0, 2.8, 2.7), bmat)
+			bmat.emission = bcol * 0.45
+			_add_cylinder(0.5, 0.5, 0.32, Vector3(0, 1.55, 2.12), bmat)
+			_add_cylinder(0.55, 0.55, 0.12, Vector3(0, 1.55, 2.1), gold)
+			_add_cylinder(0.07, 0.07, 4.2, Vector3(-2.75, 2.6, -2.15), gold)
+			_add_box(Vector3(0.08, 1.15, 1.7), Vector3(-2.75, 4.0, -3.0), roof)
+			# Training yard dummies: small type-colored barrels at the front.
+			for sx in [-2.25, 2.25]:
+				_add_cylinder(0.3, 0.38, 0.8, Vector3(sx, 0.65, 2.35), bmat)
 		"tower":
 			_add_cylinder(2.0, 2.3, 1.0, Vector3(0, 0.5, 0), stone)
 			_add_cylinder(1.15, 1.5, 3.4, Vector3(0, 2.6, 0), mat)
@@ -130,7 +163,12 @@ func _build_visual() -> void:
 	light_mesh.radius = 0.28
 	light_mesh.height = 0.56
 	status_light.mesh = light_mesh
-	status_light.position = Vector3(0, 6.2 if building_kind != "tower" else 5.2, 0)
+	var light_height: float = 5.2
+	if building_kind == "hq":
+		light_height = 11.6
+	elif building_kind == "barracks":
+		light_height = 5.4
+	status_light.position = Vector3(0, light_height, 0)
 	status_light.material_override = glow
 	visual.add_child(status_light)
 	_update_status_light()
@@ -153,6 +191,17 @@ func _add_cylinder(top_r: float, bottom_r: float, height: float, pos: Vector3, m
 	mesh.top_radius = top_r
 	mesh.bottom_radius = bottom_r
 	mesh.height = height
+	m.mesh = mesh
+	m.position = pos
+	m.material_override = mat
+	visual.add_child(m)
+	return m
+
+func _add_sphere(radius: float, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	var mesh := SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
 	m.mesh = mesh
 	m.position = pos
 	m.material_override = mat

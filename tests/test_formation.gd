@@ -109,7 +109,7 @@ func _run() -> void:
 		_check("retreat returns squad to idle", _ai.squad_state == "idle", "state=%s" % str(_ai.squad_state))
 		_check("retreat completion sets a regroup cooldown", _ai._attack_cooldown_until > _ai.sim_time + 5.0, "cooldown_until=%.1f now=%.1f" % [_ai._attack_cooldown_until, _ai.sim_time])
 
-	# --- Defend rules: near-base split + tower, far-base rejection, close-base cancel attack. ---
+	# --- Defend pings only request a tower. They never retask the attack squad or reserves. ---
 	_ai._attack_cooldown_until = 1000000.0
 	_gather_units_at_stage(_ai._field_units(), stage)
 	_advance(0.4, true)
@@ -121,22 +121,36 @@ func _run() -> void:
 	var reserve: Unit = _spawn_units_around(stage, 1, "ranged")[0]
 	_advance(0.5, true)
 
-	var near_defend: Vector3 = _ai._base_front()
+	var ids_before: Array[int] = []
+	for unit in _ai._squad_units():
+		ids_before.append(unit.get_instance_id())
+	var near_defend: Vector3 = _find_near_defend_point(stage)
+	_check("near defend test point exists", near_defend != Vector3.ZERO, "stage=%s" % str(stage))
 	_check("near defend is inside the build radius", _ai._within_build_range(near_defend), "pos=%s" % str(near_defend))
 	var no_construction_before: bool = _ai._own_construction_count() == 0
 	_check("no construction before the emergency tower", no_construction_before, "constructing=%d" % _ai._own_construction_count())
+	var towers_before: int = _count_towers()
 	var near_result: Dictionary = _ping("defend", near_defend)
-	_advance(0.8, true)
+	_advance(1.2, true)
 	var near_ping: Dictionary = _ping_by_id(int(near_result.get("id", 0)))
 	_check("near defend accepted", String(near_ping.get("status", "")) == "accepted", "status=%s reason=%s" % [str(near_ping.get("status", "")), str(near_ping.get("reason", ""))])
-	var towers_before: int = _count_towers()
+	_check("near defend does not change the attacking squad", _ai.squad_state == "attacking" and _ai.squad_manual, "state=%s manual=%s" % [str(_ai.squad_state), str(_ai.squad_manual)])
+	var same_squad: bool = ids_before.size() == _ai._squad_units().size()
+	for unit in _ai._squad_units():
+		if not ids_before.has(unit.get_instance_id()):
+			same_squad = false
+	_check("near defend leaves squad membership unchanged", same_squad, "before=%d after=%d" % [ids_before.size(), _ai._squad_units().size()])
+	_check("near defend leaves the attack goal unchanged", String(_ai.current_goal.get("mode", "")) == "attack", "goal=%s label=%s" % [str(_ai.current_goal.get("mode", "")), str(_ai.current_goal.get("label", ""))])
+	var reserve_on_defend: bool = reserve.order_mode == "attack_move" and _dist_xz(reserve.order_dest, near_defend) <= 2.0
+	_check("near defend leaves the reserve out of the defence", not reserve_on_defend, "mode=%s dest=%s near=%s" % [str(reserve.order_mode), str(reserve.order_dest), str(near_defend)])
 	game.team_resources[0] = 320.0
-	_advance(1.2, false)
-	_check("near defend keeps the squad attacking", _ai.squad_state == "attacking" and _ai.squad_manual, "state=%s manual=%s" % [str(_ai.squad_state), str(_ai.squad_manual)])
-	_check("near defend uses split defence label", String(_ai.current_goal.get("mode", "")) == "defend" and String(_ai.current_goal.get("label", "")).contains("分兵"), "goal=%s label=%s" % [str(_ai.current_goal.get("mode", "")), str(_ai.current_goal.get("label", ""))])
-	var reserve_assigned: bool = not _squad_has(reserve) and ((reserve.order_mode == "attack_move" and _dist_xz(reserve.order_dest, near_defend) <= 0.5) or _dist_xz(reserve.global_position, near_defend) <= 2.5)
-	_check("near defend assigns the reserve to defend", reserve_assigned, "mode=%s dest=%s pos=%s near=%s" % [str(reserve.order_mode), str(reserve.order_dest), str(reserve.global_position), str(near_defend)])
-	_check("near defend starts an emergency tower", _count_towers() > towers_before, "before=%d after=%d" % [towers_before, _count_towers()])
+	var waited_tower: float = 0.0
+	while waited_tower < 3.0 and String(_ping_by_id(int(near_result.get("id", 0))).get("status", "")) == "accepted":
+		_advance(0.2, false)
+		waited_tower += 0.2
+	_check("near defend builds a tower", _count_towers() > towers_before, "before=%d after=%d" % [towers_before, _count_towers()])
+	_check("defend ping completes only after the tower is built", String(_ping_by_id(int(near_result.get("id", 0))).get("status", "")) == "completed", "status=%s" % str(_ping_by_id(int(near_result.get("id", 0))).get("status", "")))
+	_check("defend acceptance says it will not move troops", _transcript_contains("不调动部队"), "transcript=%s" % str(_ai.transcript))
 	game.cancel_ping(int(near_result.get("id", 0)))
 	_advance(0.8, true)
 
@@ -150,19 +164,20 @@ func _run() -> void:
 		var far_result: Dictionary = _ping("defend", far_point)
 		_advance(1.2, true)
 		var far_ping: Dictionary = _ping_by_id(int(far_result.get("id", 0)))
-		_check("far defend is rejected", String(far_ping.get("status", "")) == "rejected" and String(far_ping.get("reason", "")).contains("回防来不及"), "status=%s reason=%s dist_to_defend=%.1f dist_to_attack=%.1f" % [str(far_ping.get("status", "")), str(far_ping.get("reason", "")), _dist_xz(centroid_now, far_point), target_distance])
+		_check("far defend is rejected", String(far_ping.get("status", "")) == "rejected" and String(far_ping.get("reason", "")).contains("不在总部建造范围"), "status=%s reason=%s dist_to_defend=%.1f dist_to_attack=%.1f" % [str(far_ping.get("status", "")), str(far_ping.get("reason", "")), _dist_xz(centroid_now, far_point), target_distance])
 		_check("far defend does not end the attack squad", _ai.squad_state == "attacking", "state=%s" % str(_ai.squad_state))
+		_check("far defend does not cancel the attack ping", String(_ping_by_id(attack_two_id).get("status", "")) == "accepted", "status=%s" % str(_ping_by_id(attack_two_id).get("status", "")))
 
+	# Even a point closer to the squad than the attack target must not cancel the
+	# attack, because defence pings are now tower-only.
 	var close_point: Vector3 = _find_close_defend_point(centroid_now, target_now)
 	_check("a close defend test point exists", close_point != Vector3.ZERO, "centroid=%s target=%s" % [str(centroid_now), str(target_now)])
 	if close_point != Vector3.ZERO:
 		var close_result: Dictionary = _ping("defend", close_point)
 		_advance(1.2, true)
 		var close_ping: Dictionary = _ping_by_id(int(close_result.get("id", 0)))
-		_check("close defend accepted and cancels attack", String(close_ping.get("status", "")) == "accepted" and bool(close_ping.get("cancel_attack", false)), "status=%s cancel_attack=%s reason=%s" % [str(close_ping.get("status", "")), str(close_ping.get("cancel_attack", false)), str(close_ping.get("reason", ""))])
-		_check("close defend marks the attack canceled", String(_ping_by_id(attack_two_id).get("status", "")) == "canceled", "status=%s" % str(_ping_by_id(attack_two_id).get("status", "")))
-		_check("close defend ends the attacking squad", _ai.squad_state == "idle", "state=%s" % str(_ai.squad_state))
-		_check("close defend announces the cancellation", _transcript_contains("进攻已取消"), "transcript=%s" % str(_ai.transcript))
+		_check("outside-base defend is rejected even when close to the squad", String(close_ping.get("status", "")) == "rejected", "status=%s reason=%s" % [str(close_ping.get("status", "")), str(close_ping.get("reason", ""))])
+		_check("close-base defend still leaves the attack squad attacking", _ai.squad_state == "attacking", "state=%s" % str(_ai.squad_state))
 
 	print("end t=%.1f failures=%d" % [game.sim_time, _failures])
 	game.queue_free()
@@ -191,6 +206,25 @@ func _walkable_near(map: MapData, pos: Vector3) -> Vector3:
 	if cell.x < 0:
 		return pos
 	return map.cell_to_world(cell, true)
+
+func _find_near_defend_point(stage: Vector3) -> Vector3:
+	var map: MapData = _game.map_data
+	var hq: Vector3 = _game.get_primary_hq_position(0)
+	var direction: Vector3 = hq - stage
+	direction.y = 0.0
+	if direction.length() < 0.1:
+		direction = Vector3(0.0, 0.0, 1.0)
+	direction = direction.normalized()
+	for distance in [12.0, 10.0, 14.0, 8.0]:
+		var pos: Vector3 = _walkable_near(map, hq + direction * distance)
+		if not _ai._within_build_range(pos):
+			continue
+		if _dist_xz(pos, stage) <= 16.0:
+			continue
+		if _ai._has_tower_near(pos, 9.0):
+			continue
+		return pos
+	return Vector3.ZERO
 
 func _find_far_defend_point(centroid: Vector3, target: Vector3) -> Vector3:
 	var map: MapData = _game.map_data

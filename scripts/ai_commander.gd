@@ -657,6 +657,31 @@ func _strategy_build() -> void:
 	var resources: float = float(game.team_resources.get(team, 0.0))
 	var constructing: bool = _own_construction_count() > 0
 
+	# Explicit "防守" ping: only add a defense tower near the marked point.
+	# It never changes troop orders, formation state or attack plans.
+	var defend_ping: Dictionary = _accepted_ping("defend")
+	if not defend_ping.is_empty():
+		var tower_cost: float = game.building_cost("tower")
+		reserve_for_build = tower_cost
+		if constructing:
+			build_note = "等待现有工程完工"
+			return
+		if resources >= tower_cost:
+			var tower_site: Vector2i = Vector2i(int(defend_ping.get("site_x", -1)), int(defend_ping.get("site_y", -1)))
+			if tower_site.x < 0:
+				tower_site = _find_tower_site(defend_ping["pos"])
+			var built_tower: Building = _place_tower(tower_site)
+			if built_tower == null:
+				tower_site = _find_tower_site(defend_ping["pos"])
+				built_tower = _place_tower(tower_site)
+			if built_tower != null:
+				defend_ping["tower_built"] = true
+				return
+			build_note = "防御塔暂时没有空位"
+			return
+		build_note = "按指令攒钱补防御塔"
+		return
+
 	# Explicit "产能" ping: get the requested barracks started first.
 	var prod: Dictionary = _accepted_ping("production")
 	if not prod.is_empty():
@@ -702,17 +727,6 @@ func _strategy_build() -> void:
 		reserve_for_build = hq_cost
 		build_note = "按指令攒钱扩张"
 		return
-
-	# A defend ping inside our build radius may warrant one emergency tower if we can afford it.
-	var defend_ping: Dictionary = _accepted_ping("defend")
-	if not defend_ping.is_empty() and not constructing:
-		var defend_pos: Vector3 = defend_ping["pos"]
-		if resources >= game.building_cost("tower") and _tower_count() < 3 and _within_build_range(defend_pos) and not _has_tower_near(defend_pos, 9.0):
-			var tower_site: Vector2i = _find_tower_site(defend_pos)
-			if tower_site.x >= 0:
-				var emergency_tower: Building = _place_tower(tower_site)
-				if emergency_tower != null:
-					return
 
 	# Long-term construction is paused while the base is under attack or a tactical ping is live,
 	# so resources go to units instead.
@@ -787,7 +801,7 @@ func _strategy_build() -> void:
 				return
 
 func _has_tactical_ping() -> bool:
-	for type in ["attack", "all_in", "defend", "retreat", "rally"]:
+	for type in ["attack", "all_in", "retreat", "rally"]:
 		if active_pings.has(type):
 			return true
 	return false
@@ -1246,8 +1260,6 @@ func _decide_ping(ping: Dictionary) -> void:
 		_on_attack_ping_accepted(ping)
 	elif type == "retreat":
 		_on_retreat_ping_accepted(ping)
-	elif type == "defend" and bool(ping.get("cancel_attack", false)):
-		_cancel_attack_for_defend(ping)
 	_announce_accept(ping)
 	# Re-evaluate strategy promptly (within ~0.3 s) after a ping is accepted.
 	_strategy_timer = maxf(_strategy_timer, STRATEGY_INTERVAL - 0.3)
@@ -1285,31 +1297,33 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 				return {"ok": false, "reason": "总部已经够多了"}
 			return {"ok": true, "cluster_index": ci}
 		"defend":
-			if not _can_reach(pos):
-				return {"ok": false, "reason": "太远了，部队到不了那里"}
-			var near_base: bool = _within_build_range(pos)
-			if near_base:
-				return {"ok": true, "defend_near_base": true, "cancel_attack": false}
-			var squad_units: Array[Unit] = _squad_units()
-			if squad_state == "attacking" and not squad_units.is_empty():
-				var centroid: Vector3 = _army_centroid(squad_units)
-				var to_defend: float = _dist_xz(centroid, pos)
-				var to_attack: float = _dist_xz(centroid, squad_target)
-				if to_defend < to_attack:
-					return {"ok": true, "defend_near_base": false, "cancel_attack": true}
-				return {"ok": false, "reason": "进攻编队离进攻点更近，回防来不及"}
-			return {"ok": true, "defend_near_base": false, "cancel_attack": false}
+			if _has_tower_near(pos, 9.0):
+				return {"ok": false, "reason": "这里附近已经有防御塔了"}
+			var tower_site: Vector2i = _find_tower_site(pos)
+			if tower_site.x < 0:
+				return {"ok": false, "reason": "这里不在总部建造范围内，没法补防御塔"}
+			return {"ok": true, "site_x": tower_site.x, "site_y": tower_site.y}
 		"attack", "all_in":
-			if not _can_reach(pos):
+			# Be permissive: any available field unit (or the current attack squad)
+			# can act on the order. Only reject when there is literally nobody to
+			# send or nobody can path to the target.
+			var candidates: Array[Unit] = []
+			if squad_state == "attacking":
+				candidates = _squad_units()
+			if candidates.is_empty():
+				for u in _field_units():
+					var unit: Unit = u
+					if not _is_active_scout(unit):
+						candidates.append(unit)
+			if candidates.is_empty():
+				return {"ok": false, "reason": "还没有可以派出的部队"}
+			var any_can_reach: bool = false
+			for unit in candidates:
+				if _unit_can_reach(unit, pos):
+					any_can_reach = true
+					break
+			if not any_can_reach:
 				return {"ok": false, "reason": "太远了，部队到不了那里"}
-			if not _accepted_ping("retreat").is_empty():
-				return {"ok": false, "reason": "部队正在撤退，先取消撤退再进攻"}
-			var squad_units: Array[Unit] = _squad_units()
-			if squad_state == "attacking" and not squad_units.is_empty():
-				return {"ok": true}
-			var formed: Array[Unit] = _staging_units()
-			if formed.is_empty():
-				return {"ok": false, "reason": "集结点还没有完成编队的部队"}
 			return {"ok": true}
 		"rally":
 			if not _can_reach(pos):
@@ -1404,11 +1418,12 @@ func _ping_complete(ping: Dictionary) -> bool:
 				return float(ping["stable"]) >= 2.0
 			ping["stable"] = 0.0
 			return false
-		"defend", "rally":
-			if _units_near(pos, 10.0) > 0 and _enemies_near(pos, 16.0) == 0:
-				ping["stable"] = float(ping.get("stable", 0.0)) + KNOWLEDGE_INTERVAL
-				return float(ping["stable"]) >= 2.0
-			ping["stable"] = 0.0
+		"defend":
+			# A defend ping completes as soon as its requested tower has been placed.
+			return bool(ping.get("tower_built", false))
+		"rally":
+			# Rally is a persistent strategic directive; it stays active until the
+			# player cancels it or replaces it with another rally ping.
 			return false
 	return false
 
@@ -1450,7 +1465,6 @@ func _choose_goal() -> void:
 	var own_base: Vector3 = game.get_primary_hq_position(team)
 	var rally_ping: Dictionary = _accepted_ping("rally")
 	var retreat_ping: Dictionary = _accepted_ping("retreat")
-	var defend_ping: Dictionary = _accepted_ping("defend")
 	var attack_ping: Dictionary = _accepted_ping("attack")
 	var all_in_ping: Dictionary = _accepted_ping("all_in")
 	var manual_attack: Dictionary = attack_ping if not attack_ping.is_empty() else all_in_ping
@@ -1458,32 +1472,22 @@ func _choose_goal() -> void:
 
 	if not retreat_ping.is_empty():
 		goal = _make_goal("retreat", retreat_ping["pos"], "ping", "按指令撤退", int(retreat_ping["id"]))
-	elif not defend_ping.is_empty():
-		var defend_label: String = "按指令防守"
-		if squad_state == "attacking" and not squad_units.is_empty() and _within_build_range(defend_ping["pos"]):
-			defend_label = "分兵防守基地"
-		if squad_state == "attacking" and not squad_manual:
-			_cancel_auto_squad("回防基地")
-		goal = _make_goal("defend", defend_ping["pos"], "ping", defend_label, int(defend_ping["id"]))
 	elif base_threat:
 		if squad_state == "attacking" and squad_manual and not squad_units.is_empty():
 			goal = _make_goal("split_defend", threat_pos, "auto", "基地遇袭，主力继续进攻，余部回防")
 		else:
 			if squad_state == "attacking" and not squad_manual:
 				_cancel_auto_squad("回防基地")
-			goal = _auto_base_goal(own_base)
+			if not rally_ping.is_empty():
+				# A live rally order must not make the reserves throw the base away.
+				# Only an actual base attack overrides it and pulls them to defend.
+				goal = _make_goal("defend", threat_pos, "auto", "基地遇袭，优先回防")
+			else:
+				goal = _auto_base_goal(own_base)
 	elif not manual_attack.is_empty():
 		var attack_label: String = "全员进攻" if not all_in_ping.is_empty() else "按指令进攻"
 		var attack_id: int = int(all_in_ping["id"]) if not all_in_ping.is_empty() else int(attack_ping["id"])
 		goal = _make_goal("attack", squad_target, "ping", attack_label, attack_id)
-	elif squad_state == "attacking" and not squad_manual:
-		if not rally_ping.is_empty():
-			_cancel_auto_squad("回防集结")
-			goal = _make_goal("gather", rally_ping["pos"], "ping", "按指令集结", int(rally_ping["id"]))
-		else:
-			goal = _normal_goal(own_base)
-	elif not rally_ping.is_empty():
-		goal = _make_goal("gather", rally_ping["pos"], "ping", "按指令集结", int(rally_ping["id"]))
 	else:
 		goal = _normal_goal(own_base)
 	_apply_goal(goal)
@@ -1505,6 +1509,7 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 	var units: Array[Unit] = _field_units()
 	var squad_units: Array[Unit] = _squad_units()
 	var staging: Array[Unit] = _staging_units()
+	var rally_active: bool = not _accepted_ping("rally").is_empty()
 	if squad_state == "attacking" and not squad_manual and not squad_units.is_empty():
 		var enemy_est: float = maxf(enemy_power_estimate, 1.0)
 		if _enemy_intel_ready() and army_power < enemy_est * RETREAT_RATIO:
@@ -1519,6 +1524,19 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 			_cancel_auto_squad("回防基地")
 			return _make_goal("gather", _retreat_point(units), "auto", "敌军来袭，依托防御塔防守")
 		return _make_goal("attack", squad_target, "auto", "主动进攻敌方总部")
+	# A standing rally order keeps the reserves at the rally point instead of
+	# chasing special points or pre-wave timers. The AI may still launch an
+	# automatic attack from the gathered troops; only an actual base attack
+	# overrides the rally destination (handled by base_threat in _choose_goal).
+	if rally_active:
+		if sim_time >= _attack_cooldown_until and staging.size() >= ATTACK_POWER_MIN:
+			var rally_enemy_est: float = maxf(enemy_power_estimate, 1.0)
+			var rally_intel_ready: bool = _enemy_intel_ready()
+			var rally_blind_push: bool = not rally_intel_ready and planned_army >= DOOM_PUSH_ARMY
+			if (rally_intel_ready or rally_blind_push) and army_power >= rally_enemy_est * ATTACK_RATIO:
+				if _begin_auto_attack(_known_enemy_base()):
+					return _make_goal("attack", squad_target, "auto", "从集结点主动进攻")
+		return _make_goal("gather", rally_point, "auto", "长期集结待命")
 	# A freshly launched wave is coming to us. Stay behind the towers instead of
 	# marching out to meet it in the open; the tower advantage is worth more than
 	# the extra few seconds of travel.
@@ -1650,9 +1668,9 @@ func _announce_accept(ping: Dictionary) -> void:
 		"attack":
 			_announce("收到，进攻编队开始进攻这里！", "confident", "speech")
 		"defend":
-			_announce("收到，立刻防守这里！", "confident", "speech")
+			_announce("收到，在这里补一座防御塔，不调动部队。", "confident", "speech")
 		"rally":
-			_announce("收到，部队向你标记的集结点靠拢。", "neutral", "speech")
+			_announce("收到，集结点已设在这里并持续保留，直到你取消；新兵会优先前往集结点。", "neutral", "speech")
 		"retreat":
 			_announce("收到，保存兵力，全军撤退！", "warning", "speech")
 		"scout":
@@ -1728,17 +1746,33 @@ func _absorb_into_squad(units: Array[Unit]) -> void:
 func _on_attack_ping_accepted(ping: Dictionary) -> void:
 	var type: String = String(ping["type"])
 	var pos: Vector3 = ping["pos"]
+	# A new attack order supersedes a retreat. Clear the retreat first so its
+	# marker and voice line do not linger, then form the attacking squad from
+	# whatever field units are currently available.
+	var retreat_ping: Dictionary = _accepted_ping("retreat")
+	if not retreat_ping.is_empty():
+		_finish_ping(retreat_ping, "canceled", "转入进攻")
+		_end_squad()
 	var has_squad: bool = squad_state == "attacking" and not _squad_units().is_empty()
 	if not has_squad:
-		var formed: Array[Unit] = _staging_units()
+		var formed: Array[Unit] = []
+		for u in _field_units():
+			var unit: Unit = u
+			if not _is_active_scout(unit):
+				formed.append(unit)
 		squad_ids.clear()
 		for unit in formed:
 			squad_ids.append(unit.get_instance_id())
 		squad_state = "attacking"
 		squad_all_in = type == "all_in"
 		_squad_departed = false
-	elif type == "all_in":
-		squad_all_in = true
+	else:
+		if type == "all_in":
+			squad_all_in = true
+			# "All in" pulls the reserves that are already in the field. When a
+			# rally order is active, future production still reaches the rally
+			# point first and reinforces through the normal merge flow.
+			_absorb_into_squad(_reserve_units())
 	squad_manual = true
 	squad_target = pos
 	squad_ping_id = int(ping["id"])
@@ -1780,16 +1814,6 @@ func _on_retreat_ping_accepted(ping: Dictionary) -> void:
 		var other: Dictionary = _accepted_ping(other_type)
 		if not other.is_empty():
 			_finish_ping(other, "canceled", "转入撤退")
-
-func _cancel_attack_for_defend(_ping: Dictionary) -> void:
-	var had_attack: bool = squad_state == "attacking" or not _accepted_ping("attack").is_empty() or not _accepted_ping("all_in").is_empty()
-	for other_type in ["attack", "all_in"]:
-		var other: Dictionary = _accepted_ping(other_type)
-		if not other.is_empty():
-			_finish_ping(other, "canceled", "转为回防")
-	_end_squad()
-	if had_attack:
-		_announce("进攻已取消，改为回防！", "warning", "speech")
 
 func _end_squad() -> void:
 	squad_state = "idle"
@@ -1860,14 +1884,18 @@ func _update_squad() -> void:
 	if squad_state != "attacking":
 		return
 	var mode: String = String(current_goal.get("mode", ""))
-	var defense_priority: bool = not _accepted_ping("defend").is_empty()
+	var defense_priority: bool = false
 	if base_threat and squad_manual:
 		defense_priority = true
 	if mode == "defend" or mode == "split_defend":
 		defense_priority = true
 	if defense_priority:
 		return
-	if squad_all_in:
+	# With a live rally ping, newly produced troops reach the rally point first.
+	# Even "all in" reinforcements then join through the normal gather-and-merge
+	# flow instead of running straight into the attack line. A base attack sets
+	# defense_priority above and pulls reserves to defend first.
+	if squad_all_in and _accepted_ping("rally").is_empty():
 		_absorb_into_squad(_reserve_units())
 	else:
 		var staging: Array[Unit] = _staging_units()

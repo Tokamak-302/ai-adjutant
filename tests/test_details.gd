@@ -75,7 +75,8 @@ func _run() -> void:
 	_check("projectile speeds are slowed",
 		float(GameData.PROJECTILE_SPEEDS.get("bullet", 0.0)) <= 45.0
 		and float(GameData.PROJECTILE_SPEEDS.get("mortar", 0.0)) <= 20.0)
-	_check("neutral income is above the old 2.25", ResourceNode.new().base_income > 2.25)
+	_check("vein income is 60% of the old 3.75", is_equal_approx(ResourceNode.new().base_income, 2.25))
+	_check("five start veins keep the old 11.25/s opening income", is_equal_approx(ResourceNode.new().base_income * 5.0, 11.25))
 
 	# 4) Map geometry: bases start on single-ramp high ground and the direct
 	# diagonal between the two bases crosses a cliff or an obstacle.

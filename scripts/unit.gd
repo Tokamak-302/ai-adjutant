@@ -54,6 +54,11 @@ var has_path_goal: bool = false
 var visual: Node3D = null
 var attack_flash: MeshInstance3D = null
 var attack_kick: float = 0.0
+# Economy workers only. Kept untyped to avoid a Unit <-> ResourceNode class cycle.
+var assigned_node = null
+
+func is_worker() -> bool:
+	return GameData.is_worker_type(unit_type)
 
 func setup(p_game: Node, p_team: int, p_type: String, world_pos: Vector3, p_is_creep: bool = false) -> void:
 	game = p_game
@@ -95,6 +100,10 @@ func setup(p_game: Node, p_team: int, p_type: String, world_pos: Vector3, p_is_c
 		# Neutral camps guard more ground than the original 5m leash allowed.
 		aggro = maxf(aggro, 13.0)
 		leash_radius = maxf(aggro + 4.0, 14.0)
+	if is_worker():
+		# Workers never acquire, chase or attack targets on their own.
+		passive = true
+		order_mode = "idle"
 
 func _desired_y(pos: Vector3) -> float:
 	var h: float = game.map_data.height_at_world(pos)
@@ -213,6 +222,14 @@ func _build_visual() -> void:
 				var engine := _add_cylinder(visual, 0.23, 0.28, 0.95, Vector3(ex, 0.25, -0.9), dark)
 				engine.rotation_degrees = Vector3(90, 0, 0)
 				_add_sphere(visual, 0.16, Vector3(ex, 0.25, -1.4), light)
+		"worker":
+			# 矿脉工人：矿镐、背篓与安全帽，体型明显小于战斗单位
+			_add_cylinder(visual, 0.42, 0.54, 1.25, Vector3(0, 0.78, 0), mat)
+			_add_sphere(visual, 0.38, Vector3(0, 1.72, 0), light)
+			_add_box(visual, Vector3(0.72, 0.92, 0.48), Vector3(0, 1.05, -0.58), dark)
+			_add_box(visual, Vector3(0.13, 1.5, 0.13), Vector3(-0.58, 1.25, 0.32), dark)
+			_add_box(visual, Vector3(0.72, 0.17, 0.2), Vector3(-0.58, 2.0, 0.32), light)
+			_add_box(visual, Vector3(0.8, 0.16, 0.55), Vector3(0, 2.08, 0), dark)
 	_build_attack_flash()
 
 func _build_attack_flash() -> void:
@@ -355,6 +372,18 @@ func order_hold_at(pos: Vector3) -> void:
 	clear_path()
 	repath_timer = 0.0
 
+func order_work_at(pos: Vector3) -> void:
+	# Posted worker walks to its vein and stays there. The income bonus comes
+	# from the assignment itself, so travel time never changes the math.
+	order_mode = "work"
+	order_dest = Vector3(pos.x, 0.0, pos.z)
+	home_pos = order_dest
+	order_target = null
+	target = null
+	passive = true
+	clear_path()
+	repath_timer = 0.0
+
 func clear_path() -> void:
 	path.clear()
 	path_index = 0
@@ -401,6 +430,11 @@ func damage_factor() -> float:
 
 func _update_target(_dt: float) -> void:
 	target_scan_timer -= _dt
+	# No target acquisition for workers, even if something calls attack_target.
+	if is_worker():
+		target = null
+		order_target = null
+		return
 	if passive:
 		if order_mode != "attack_target":
 			target = null
@@ -445,6 +479,14 @@ func _update_actions(dt: float) -> void:
 	match order_mode:
 		"hold":
 			if _horizontal_dist(home_pos) > 1.2:
+				_move_toward(home_pos, dt, false)
+			_update_vertical_position()
+		"work":
+			if assigned_node == null or not is_instance_valid(assigned_node):
+				# Lost its vein (released/captured/destroyed): wait for a new posting.
+				order_mode = "hold"
+				home_pos = get_horizontal_position()
+			elif _horizontal_dist(home_pos) > 1.2:
 				_move_toward(home_pos, dt, false)
 			_update_vertical_position()
 		"move", "attack_move", "scout", "retreat":

@@ -1048,8 +1048,11 @@ func _resource_bbcode(node: ResourceNode) -> String:
 				break
 	var head: String = "[font_size=15][b]晶矿资源点[/b][/font_size]  [color=#9fb3c8]%s[/color]" % owner_text
 	var stats_line: String = "[color=#9fb3c8]基础产出[/color] %.2f/秒   [color=#9fb3c8]总部吸取半径[/color] %.0f" % [node.base_income, GameData.HQ_ABSORB_RADIUS]
+	var worker_text: String = "空置（派驻工人后吸收效率 +%d%%）" % int(round(GameData.RESOURCE_WORKER_BONUS * 100.0)) if not node.has_assigned_worker() else "已派驻 1 名工人（吸收效率 +%d%%）" % int(round(GameData.RESOURCE_WORKER_BONUS * 100.0))
+	var income_text: String = "[color=#e8c97a]当前产出[/color] %.2f/秒（含派驻加成）" % node.get_effective_income()
 	var state_line: String = "[color=#9fb3c8]状态[/color] " + status_text
-	return head + "\n" + stats_line + "\n" + state_line
+	var worker_line: String = "[color=#9fb3c8]派驻工人[/color] " + worker_text
+	return head + "\n" + stats_line + "\n" + income_text + "\n" + worker_line + "\n" + state_line
 
 func _special_bbcode(point: SpecialPoint) -> String:
 	var sp_name: String = String(GameData.SPECIAL_NAMES.get(point.point_type, "特殊点"))
@@ -1073,6 +1076,13 @@ func _special_bbcode(point: SpecialPoint) -> String:
 func _unit_bbcode(unit: Unit) -> String:
 	var role: String = String(unit.stats.get("role", ""))
 	var head: String = "[font_size=15][b]%s[/b][/font_size]  [color=#9fb3c8]%s · %s[/color]" % [unit.entity_label, GameData.team_name(unit.team), role]
+	if unit.is_worker():
+		var worker_stats: String = "[color=#9fb3c8]生命[/color] %d/%d   [color=#9fb3c8]移速[/color] %.1f   [color=#9fb3c8]视野[/color] %.0f" % [int(unit.hp), int(unit.max_hp), unit.speed, unit.vision + GameData.UNIT_VISION_BONUS]
+		var post_text: String = "待命中"
+		if unit.assigned_node != null and is_instance_valid(unit.assigned_node) and unit.assigned_node.has_assigned_worker():
+			post_text = "已派驻矿脉（该矿脉吸收效率 +%d%%）" % int(round(GameData.RESOURCE_WORKER_BONUS * 100.0))
+		var worker_state: String = "[color=#9fb3c8]状态[/color] %s · 经济单位，不计入军队与编队" % post_text
+		return head + "\n" + worker_stats + "\n" + worker_state
 	var stats_line: String = "[color=#9fb3c8]生命[/color] %d/%d   [color=#9fb3c8]攻击[/color] %.0f / %.1fs   [color=#9fb3c8]射程[/color] %.1f   [color=#9fb3c8]移速[/color] %.1f   [color=#9fb3c8]视野[/color] %.0f" % [int(unit.hp), int(unit.max_hp), unit.atk_damage, unit.atk_interval, unit.atk_range, unit.speed, unit.vision + GameData.UNIT_VISION_BONUS]
 	var state_parts: PackedStringArray = PackedStringArray()
 	state_parts.append("状态：" + _unit_mode_label(unit.order_mode))
@@ -1105,14 +1115,16 @@ func _building_bbcode(building: Building) -> String:
 		state_parts.append("建造中 %d%%" % int(building.build_progress * 100.0))
 	elif building.upgrading:
 		state_parts.append("升级中")
-	elif building.building_kind == "barracks":
+	elif building.building_kind == "barracks" or building.building_kind == "hq":
 		if building.queue_units.is_empty():
-			state_parts.append("生产空闲")
+			state_parts.append("生产空闲" if building.building_kind == "barracks" else "工人训练空闲")
 		else:
 			var queue_parts: PackedStringArray = PackedStringArray()
 			for queued in building.queue_units:
 				queue_parts.append(GameData.unit_label(String(queued)))
-			state_parts.append("生产队列 %d（%s）" % [building.queue_units.size(), " → ".join(queue_parts)])
+			state_parts.append("%s %d（%s）" % ["生产队列" if building.building_kind == "barracks" else "工人队列", building.queue_units.size(), " → ".join(queue_parts)])
+			if building.train_total > 0.0:
+				state_parts.append("训练进度 %d%%" % int(clampf(building.train_progress / building.train_total, 0.0, 1.0) * 100.0))
 	else:
 		state_parts.append("运转中")
 	if building.building_kind == "hq":
@@ -1275,7 +1287,7 @@ func _refresh_side() -> void:
 		goal_text = "正在判断局势…"
 	goal_label.text = goal_text
 	build_note_label.text = "建设：" + ai.get_build_note()
-	plan_label.text = "计划兵力 %d · 生产周期 %d/6 · 储备 %d" % [ai.planned_army, ai.production_cycle, int(ai.reserve_for_build)]
+	plan_label.text = "计划兵力 %d · 生产周期 %d/6 · 工人 %d/%d · 储备 %d" % [ai.planned_army, ai.production_cycle, game.count_team_workers_and_queued(ai.team), game.get_team_resource_nodes(ai.team).size(), int(ai.reserve_for_build)]
 	if personality_tag_label != null:
 		var char_power = ai.get_personality()
 		personality_tag_label.text = "性格 %s · 攻 %d 扩 %d 储 %d" % [
@@ -1500,9 +1512,18 @@ func _refresh_dev() -> void:
 		if is_instance_valid(building) and building.alive and building.team == 0 and building.building_kind == "tower":
 			tower_count += 1
 	var queue_count: int = 0
+	var worker_queue_count: int = 0
 	for building in game.buildings:
 		if is_instance_valid(building) and building.alive and building.team == 0 and building.building_kind == "barracks":
 			queue_count += building.queue_units.size()
+		elif is_instance_valid(building) and building.alive and building.team == 0 and building.building_kind == "hq":
+			for queued in building.queue_units:
+				if GameData.is_worker_type(String(queued)):
+					worker_queue_count += 1
+	var assigned_workers: int = 0
+	for worker in game.get_team_workers(0):
+		if worker.assigned_node != null:
+			assigned_workers += 1
 	var lines: PackedStringArray = PackedStringArray()
 	lines.append("种子 %d · 时间 %s · 倍速 %.1f%s" % [game.map_seed, GameData.format_time(game.sim_time), game.speed, " · 已暂停" if game.paused else ""])
 	lines.append("目标 %s / 来源 %s / 位置 (%.0f, %.0f)" % [goal_mode, goal_source, goal_pos.x, goal_pos.z])
@@ -1510,6 +1531,7 @@ func _refresh_dev() -> void:
 	lines.append("威胁：基地 %s / 波免直至 %.0f / 攻击冷却至 %.0f" % ["是" if ai.base_threat else "否", ai.wave_defend_until, ai._attack_cooldown_until])
 	lines.append("经济：%.0f（+%.0f/秒） · 储备 %.0f · 计划兵力 %d" % [float(game.team_resources.get(0, 0.0)), game.get_income_rate(0), ai.reserve_for_build, ai.planned_army])
 	lines.append("周期 %d/6 · 总部 %d（Lv.%d） · 兵营 %d · 塔 %d · 队列 %d" % [ai.production_cycle, active_hqs, _max_hq_level(), barracks_count, tower_count, queue_count])
+	lines.append("工人 %d / 已拥有矿脉 %d · 已派驻 %d · 待命 %d · 训练队列 %d" % [game.get_team_workers(0).size(), game.get_team_resource_nodes(0).size(), assigned_workers, game.get_team_workers(0).size() - assigned_workers, worker_queue_count])
 	lines.append("编制目标：" + " ".join(target_parts))
 	lines.append("支出：经济 %.0f / 生产 %.0f / 军事 %.0f / 防御 %.0f" % [ai.spent_economy, ai.spent_production, ai.spent_army, ai.spent_defense])
 	lines.append("记忆 %d · 已知资源点 %d · 已侦察资源点 %d · 玩家指令 %d" % [ai.memory.size(), ai.known_clusters.size(), ai.scouted_clusters.size(), ai.pings_by_id.size()])

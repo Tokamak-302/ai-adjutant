@@ -404,6 +404,10 @@ func _update_status_light() -> void:
 	elif building_kind == "barracks" and queue_units.size() > 0:
 		mat.albedo_color = Color(0.3, 1.0, 0.45)
 		mat.emission = Color(0.2, 0.9, 0.35) * 1.4
+	elif building_kind == "hq" and queue_units.size() > 0:
+		# HQ is training workers.
+		mat.albedo_color = Color(0.35, 0.85, 1.0)
+		mat.emission = Color(0.2, 0.65, 1.0) * 1.4
 	else:
 		mat.albedo_color = Color(0.25, 0.26, 0.26)
 		mat.emission = Color(0, 0, 0)
@@ -422,14 +426,26 @@ func get_next_upgrade_cost() -> float:
 func get_barracks_unit_type() -> String:
 	return barracks_type
 
-func add_train_order(unit_type: String) -> void:
-	if building_kind != "barracks":
-		return
+func add_train_order(unit_type: String) -> bool:
+	if not GameData.UNITS.has(unit_type):
+		return false
+	var is_worker := GameData.is_worker_type(unit_type)
+	if building_kind == "hq":
+		# HQ only trains economy workers.
+		if not is_worker:
+			return false
+	elif building_kind == "barracks":
+		# Barracks keep the combat roster; workers are an HQ product.
+		if is_worker:
+			return false
+	else:
+		return false
 	queue_units.append(unit_type)
 	if queue_units.size() == 1:
 		train_total = float(GameData.unit_stats(unit_type).get("train_time", 15.0))
 		train_progress = 0.0
 	_update_status_light()
+	return true
 
 func _process_step(dt: float) -> void:
 	if not alive:
@@ -466,22 +482,28 @@ func _process_step(dt: float) -> void:
 			_update_status_light()
 			game.on_hq_upgraded(self)
 
-	if building_kind == "barracks":
+	if building_kind == "barracks" or building_kind == "hq":
 		_update_production(dt)
-	elif building_kind == "tower" or building_kind == "hq":
+	if building_kind == "tower" or building_kind == "hq":
 		_update_tower(dt)
 
 func _update_production(dt: float) -> void:
 	if queue_units.is_empty():
 		return
-	if game.get_team_unit_count(team) >= GameData.UNIT_CAP:
+	var next_unit: String = String(queue_units[0])
+	var is_worker := GameData.is_worker_type(next_unit)
+	if not is_worker and game.get_team_unit_count(team) >= GameData.UNIT_CAP:
 		return
-	train_total = float(GameData.unit_stats(queue_units[0]).get("train_time", 15.0))
+	train_total = float(GameData.unit_stats(next_unit).get("train_time", 15.0))
 	train_progress += dt
 	if train_progress >= train_total:
 		var completed: String = String(queue_units.pop_front())
 		train_progress = 0.0
-		game.spawn_unit_from_barracks(self, completed)
+		if is_worker:
+			# HQ-born workers start idle; the AI/Game assignment step posts them.
+			game.spawn_unit_from_hq(self, completed)
+		else:
+			game.spawn_unit_from_barracks(self, completed)
 		if queue_units.size() > 0:
 			train_total = float(GameData.unit_stats(queue_units[0]).get("train_time", 15.0))
 		_update_status_light()

@@ -96,12 +96,15 @@ func start(p_seed: int, p_visual: bool = true, p_multi_ai: bool = false) -> void
 	special_points.clear()
 	cluster_nodes.clear()
 	dead_queue.clear()
-	team_resources = {
-		0: GameData.START_RESOURCES,
-		1: GameData.START_RESOURCES,
-		GameData.TEAM_ALLY_B: GameData.START_RESOURCES,
-	}
-	income_total = {0: 0.0, 1: 0.0, GameData.TEAM_ALLY_B: 0.0}
+	# Seed resources for every registered start cluster, not a fixed team list.
+	# That keeps a future fourth start base working without economy changes.
+	team_resources = {}
+	income_total = {}
+	for cluster_entry in map_data.clusters:
+		var start_team := int(cluster_entry.get("start_team", -1))
+		if start_team >= 0:
+			team_resources[start_team] = GameData.START_RESOURCES
+			income_total[start_team] = 0.0
 	ais.clear()
 	ai = null
 	wave_number = 0
@@ -587,18 +590,30 @@ func building_cost(kind: String) -> float:
 func _dist_xz(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.z - b.z).length()
 
-func queue_unit(barracks: Building, unit_type: String) -> bool:
-	if barracks == null or not barracks.alive or barracks.constructing:
+func queue_unit(producer: Building, unit_type: String) -> bool:
+	if producer == null or not producer.alive or producer.constructing:
 		return false
-	if barracks.building_kind != "barracks":
+	if not GameData.UNITS.has(unit_type):
 		return false
-	if teammates_unit_count(barracks.team) >= GameData.UNIT_CAP:
+	var is_worker := GameData.is_worker_type(unit_type)
+	if producer.building_kind == "hq":
+		# Only HQ produces economy workers; only combat barracks train armies.
+		if not is_worker:
+			return false
+	elif producer.building_kind == "barracks":
+		if is_worker:
+			return false
+		if teammates_unit_count(producer.team) >= GameData.UNIT_CAP:
+			return false
+	else:
 		return false
 	var cost := GameData.unit_cost(unit_type)
-	if team_resources.get(barracks.team, 0.0) < cost:
+	if team_resources.get(producer.team, 0.0) < cost:
 		return false
-	team_resources[barracks.team] = float(team_resources[barracks.team]) - cost
-	barracks.add_train_order(unit_type)
+	team_resources[producer.team] = float(team_resources[producer.team]) - cost
+	if not producer.add_train_order(unit_type):
+		team_resources[producer.team] = float(team_resources[producer.team]) + cost
+		return false
 	return true
 
 func teammates_unit_count(team: int) -> int:
@@ -629,10 +644,20 @@ func spawn_unit_from_barracks(barracks: Building, unit_type: String) -> Unit:
 		u.order_move_to(barracks.rally_point)
 	return u
 
-func spawn_unit(team: int, unit_type: String, world_pos: Vector3, is_creep: bool = false) -> Unit:
-	if team != 2 and not is_creep and get_team_unit_count(team) >= GameData.UNIT_CAP:
+func spawn_unit_from_hq(hq: Building, unit_type: String) -> Unit:
+	if hq == null or not hq.alive:
 		return null
+	var cell := _find_open_cell(hq.cell, 5, false)
+	if cell.x < 0:
+		return null
+	var w: Vector3 = map_data.cell_to_world(cell, true)
+	return spawn_unit(hq.team, unit_type, w, false)
+
+func spawn_unit(team: int, unit_type: String, world_pos: Vector3, is_creep: bool = false) -> Unit:
 	if not GameData.UNITS.has(unit_type):
+		return null
+	# Workers are economy units: they never consume a team's combat unit cap.
+	if team != 2 and not is_creep and not GameData.is_worker_type(unit_type) and get_team_unit_count(team) >= GameData.UNIT_CAP:
 		return null
 	var u := Unit.new()
 	u.game = self
@@ -642,16 +667,23 @@ func spawn_unit(team: int, unit_type: String, world_pos: Vector3, is_creep: bool
 	return u
 
 func get_team_unit_count(team: int) -> int:
+	# Combat headcount only: workers never consume army cap or AI army slots.
 	var count := 0
 	for u in units:
-		if u.alive and u.team == team and not u.is_creep:
+		if u.alive and u.team == team and not u.is_creep and not u.is_worker():
 			count += 1
 	return count
 
 func get_team_units(team: int) -> Array[Unit]:
+	return _team_units_filtered(team, false)
+
+func get_team_workers(team: int) -> Array[Unit]:
+	return _team_units_filtered(team, true)
+
+func _team_units_filtered(team: int, want_worker: bool) -> Array[Unit]:
 	var out: Array[Unit] = []
 	for u in units:
-		if u.alive and u.team == team and not u.is_creep:
+		if u.alive and u.team == team and not u.is_creep and u.is_worker() == want_worker:
 			out.append(u)
 	return out
 
@@ -675,6 +707,85 @@ func get_active_hqs(team: int) -> Array[Building]:
 		if b.alive and b.team == team and b.building_kind == "hq" and not b.constructing:
 			out.append(b)
 	return out
+
+func get_team_resource_nodes(team: int) -> Array[ResourceNode]:
+	# Veins that are both owned and actively absorbed by a finished HQ. This is
+	# the set the AI may post workers to and the set that contributes income.
+	var out: Array[ResourceNode] = []
+	var seen: Dictionary = {}
+	for hq in get_active_hqs(team):
+		for n in resource_nodes:
+			if n.team != team:
+				continue
+			if _dist_xz(hq.global_position, n.global_position) > GameData.HQ_ABSORB_RADIUS:
+				continue
+			var node_id := n.get_instance_id()
+			if seen.has(node_id):
+				continue
+			seen[node_id] = true
+			out.append(n)
+	return out
+
+func _node_absorbed_by_team(node: ResourceNode, team: int) -> bool:
+	for hq in get_active_hqs(team):
+		if _dist_xz(hq.global_position, node.global_position) <= GameData.HQ_ABSORB_RADIUS:
+			return true
+	return false
+
+func _release_inactive_worker_assignments() -> void:
+	# A worker whose vein is no longer owned and absorbed (lost HQ, captured
+	# vein) goes idle so the AI can post it again.
+	for u in units:
+		var worker := u as Unit
+		if worker == null or not worker.alive or not worker.is_worker():
+			continue
+		var node = worker.assigned_node
+		if node == null or not is_instance_valid(node) or not node.alive:
+			release_worker(worker)
+			continue
+		if node.team != worker.team or not _node_absorbed_by_team(node, worker.team):
+			release_worker(worker)
+
+func assign_worker_to_node(worker: Unit, node: ResourceNode) -> bool:
+	if worker == null or node == null:
+		return false
+	if not is_instance_valid(worker) or not is_instance_valid(node):
+		return false
+	if not worker.alive or not node.alive or not worker.is_worker():
+		return false
+	if node.team != worker.team:
+		return false
+	if node.has_assigned_worker():
+		if node.assigned_worker == worker:
+			return true
+		return false
+	# A stale reference (dead/freed worker) must not block the vein forever.
+	if node.assigned_worker != null:
+		node.clear_assigned_worker()
+	if worker.assigned_node != null and is_instance_valid(worker.assigned_node) and worker.assigned_node != node:
+		release_worker(worker)
+	node.assigned_worker = worker
+	worker.assigned_node = node
+	worker.order_work_at(node.get_horizontal_position())
+	return true
+
+func release_worker(worker: Unit) -> void:
+	if worker == null or not is_instance_valid(worker):
+		return
+	var node = worker.assigned_node
+	if node != null and is_instance_valid(node) and node.assigned_worker == worker:
+		node.clear_assigned_worker()
+	worker.assigned_node = null
+
+func count_team_workers_and_queued(team: int) -> int:
+	var count := get_team_workers(team).size()
+	for b in buildings:
+		if not b.alive or b.team != team or b.building_kind != "hq":
+			continue
+		for q in b.queue_units:
+			if GameData.is_worker_type(String(q)):
+				count += 1
+	return count
 
 func get_primary_hq(team: int) -> Building:
 	if _primary_hq_cache.has(team):
@@ -714,14 +825,14 @@ func get_income_rate(team: int) -> float:
 		var nodes_income := 0.0
 		for n in resource_nodes:
 			if n.team == team and _dist_xz(hq.global_position, n.global_position) <= GameData.HQ_ABSORB_RADIUS:
-				nodes_income += n.base_income
+				nodes_income += n.get_effective_income()
 		rate += nodes_income * hq.income_multiplier()
 	return rate
 
 func get_team_power(team: int) -> float:
 	var entries: Array = []
 	for u in units:
-		if u.alive and u.team == team and not u.is_creep:
+		if u.alive and u.team == team and not u.is_creep and not u.is_worker():
 			entries.append({"hp": u.hp, "damage": u.atk_damage, "interval": u.atk_interval, "range": u.atk_range})
 	for b in buildings:
 		if b.alive and b.team == team and b.building_kind == "tower" and not b.constructing:
@@ -733,8 +844,9 @@ func count_team_units_and_queued(team: int, unit_type: String) -> int:
 	for u in units:
 		if u.alive and u.team == team and not u.is_creep and u.unit_type == unit_type:
 			count += 1
+	var queue_kind := "hq" if GameData.is_worker_type(unit_type) else "barracks"
 	for b in buildings:
-		if b.alive and b.team == team and b.building_kind == "barracks":
+		if b.alive and b.team == team and b.building_kind == queue_kind:
 			for q in b.queue_units:
 				if q == unit_type:
 					count += 1
@@ -758,6 +870,9 @@ func find_nearest_enemy(attacker: Entity, radius: float, can_attack_air: bool, i
 		allows_buildings = false
 	for u in units:
 		if not u.alive or GameData.teams_allied(u.team, attacker.team):
+			continue
+		# Workers are economy units, never automatic targets.
+		if u.is_worker():
 			continue
 		if u.team == GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:
 			continue
@@ -790,7 +905,7 @@ func find_heal_target(unit: Unit, radius: float) -> Unit:
 	var best: Unit = null
 	var best_ratio := 1.0
 	for u in units:
-		if not u.alive or u == unit or u.team != unit.team or u.is_creep:
+		if not u.alive or u == unit or u.team != unit.team or u.is_creep or u.is_worker():
 			continue
 		if u.hp >= u.max_hp - 0.5:
 			continue
@@ -806,7 +921,7 @@ func find_debuff_target(unit: Unit, radius: float) -> Unit:
 	var best: Unit = null
 	var best_d := 1e20
 	for u in units:
-		if not u.alive or GameData.teams_allied(u.team, unit.team) or u.is_creep:
+		if not u.alive or GameData.teams_allied(u.team, unit.team) or u.is_creep or u.is_worker():
 			continue
 		var d := unit.horizontal_distance_to(u)
 		if d <= radius + u.radius and d < best_d:
@@ -1004,6 +1119,8 @@ func on_entity_died(entity: Entity, source: Node = null) -> void:
 		battle_log.append({"time": sim_time, "text": "%s 击杀了 %s" % [source_label if source_label != "" else "战场", entity.entity_label]})
 	if battle_log.size() > 40:
 		battle_log.pop_front()
+	if entity is Unit and (entity as Unit).is_worker():
+		release_worker(entity as Unit)
 	if visual_enabled:
 		_spawn_death_visual(entity)
 	play_sfx("death", -3.0)
@@ -1040,14 +1157,20 @@ func _update_economy(dt: float) -> void:
 				nearest_d = d
 				nearest_hq = b
 		if nearest_hq != null and n.team != nearest_hq.team:
+			# A captured vein cannot keep serving the previous owner's worker.
+			if n.assigned_worker != null and is_instance_valid(n.assigned_worker):
+				var old_worker = n.assigned_worker
+				if old_worker.team != nearest_hq.team:
+					release_worker(old_worker)
 			n.set_team(nearest_hq.team)
+	_release_inactive_worker_assignments()
 	for b in buildings:
 		if not b.alive or b.building_kind != "hq" or b.constructing:
 			continue
 		var base_income := 0.0
 		for n in resource_nodes:
 			if n.team == b.team and _dist_xz(b.global_position, n.global_position) <= GameData.HQ_ABSORB_RADIUS:
-				base_income += n.base_income
+				base_income += n.get_effective_income()
 		var gain := base_income * b.income_multiplier() * dt
 		team_resources[b.team] = float(team_resources[b.team]) + gain
 		income_total[b.team] = float(income_total.get(b.team, 0.0)) + gain
@@ -1192,6 +1315,8 @@ func _cleanup_dead() -> void:
 				b.queue_free()
 		elif e is Unit:
 			var u := e as Unit
+			if u.is_worker():
+				release_worker(u)
 			units.erase(u)
 			u.queue_free()
 

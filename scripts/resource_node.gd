@@ -4,11 +4,28 @@ extends Node3D
 var team: int = -1
 var cell: Vector2i = Vector2i.ZERO
 var game: Node = null
-var base_income: float = 3.75
+var base_income: float = GameData.RESOURCE_BASE_INCOME
 var alive: bool = true
 var radius: float = 2.2
 var crystal: MeshInstance3D = null
 var pad: MeshInstance3D = null
+# At most one worker may be posted to a vein. The assignment is owned by Game
+# (see assign_worker_to_node) so death/ownership changes can release it safely.
+var assigned_worker = null
+
+func has_assigned_worker() -> bool:
+	if assigned_worker == null or not is_instance_valid(assigned_worker):
+		return false
+	if not bool(assigned_worker.alive):
+		return false
+	return assigned_worker.assigned_node == self
+
+func is_worker_slot_free() -> bool:
+	return not has_assigned_worker()
+
+func get_effective_income() -> float:
+	var bonus: float = GameData.RESOURCE_WORKER_BONUS if has_assigned_worker() else 0.0
+	return base_income * (1.0 + bonus)
 
 func get_horizontal_position() -> Vector3:
 	return Vector3(global_position.x, 0.0, global_position.z)
@@ -68,6 +85,9 @@ func set_team(new_team: int) -> void:
 		return
 	team = new_team
 	_update_visual()
+
+func clear_assigned_worker() -> void:
+	assigned_worker = null
 
 func _update_visual() -> void:
 	if crystal == null:

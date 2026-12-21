@@ -362,7 +362,7 @@ func _update_knowledge() -> void:
 func _scan_enemy_units(seers: Array[Dictionary]) -> void:
 	for u in game.units:
 		var unit: Unit = u
-		if not unit.alive or not _is_enemy_team(unit.team):
+		if not unit.alive or not _is_enemy_team(unit.team) or unit.is_worker():
 			continue
 		if not _observed(seers, unit.get_horizontal_position(), unit.radius):
 			continue
@@ -625,9 +625,69 @@ func _enemy_intel_ready() -> bool:
 func _strategy_tick() -> void:
 	_prune_orders()
 	_advance_cycle()
+	_assign_idle_workers()
+	_queue_workers()
 	_strategy_build()
 	_queue_production()
 	_update_rally()
+
+func _own_hqs() -> Array[Building]:
+	var result: Array[Building] = []
+	for b in game.get_team_buildings(team):
+		var building: Building = b
+		if building.alive and building.building_kind == "hq":
+			result.append(building)
+	return result
+
+func _assign_idle_workers() -> void:
+	var idle: Array[Unit] = []
+	for u in game.get_team_workers(team):
+		var worker: Unit = u
+		if worker.alive and worker.assigned_node == null:
+			idle.append(worker)
+	if idle.is_empty():
+		return
+	for n in game.get_team_resource_nodes(team):
+		var node: ResourceNode = n
+		if node.has_assigned_worker():
+			continue
+		if idle.is_empty():
+			break
+		# Post the closest idle worker; this is deterministic and avoids long walks.
+		var best_index: int = 0
+		var best_distance: float = INF
+		for i in idle.size():
+			var d: float = _dist_xz(idle[i].get_horizontal_position(), node.get_horizontal_position())
+			if d < best_distance:
+				best_distance = d
+				best_index = i
+		var chosen: Unit = idle[best_index]
+		idle.remove_at(best_index)
+		game.assign_worker_to_node(chosen, node)
+
+func _queue_workers() -> void:
+	# Workers are an economic investment and are trained before optional building
+	# savings, so a long expansion/upgrade reserve can never starve the worker
+	# quota. One HQ trains at most one worker at a time; total workers never
+	# exceed the number of owned, actively absorbed veins.
+	var desired: int = game.get_team_resource_nodes(team).size()
+	var total: int = game.count_team_workers_and_queued(team)
+	if total >= desired:
+		return
+	var cost: float = GameData.unit_cost(GameData.WORKER_TYPE)
+	var available: float = float(game.team_resources.get(team, 0.0))
+	var floor: float = _emergency_reserve()
+	if cost <= 0.0:
+		return
+	for hq in _own_hqs():
+		if total >= desired or available - cost < floor:
+			break
+		if hq.constructing or not hq.queue_units.is_empty():
+			continue
+		if game.queue_unit(hq, GameData.WORKER_TYPE):
+			available -= cost
+			total += 1
+			spent_economy += cost
 
 func _own_construction_count() -> int:
 	var count: int = 0
@@ -1161,7 +1221,7 @@ func _scout_threats(unit: Unit, target_pos: Vector3) -> Array[Dictionary]:
 	var detect_radius: float = float(unit.vision) + GameData.UNIT_VISION_BONUS
 	for entry in game.units:
 		var enemy: Unit = entry as Unit
-		if enemy == null or not enemy.alive or enemy.team == team:
+		if enemy == null or not enemy.alive or enemy.team == team or enemy.is_worker():
 			continue
 		var enemy_pos: Vector3 = enemy.get_horizontal_position()
 		if _dist_xz(scout_pos, enemy_pos) > detect_radius + enemy.radius:
@@ -2347,7 +2407,7 @@ func _enemies_near(pos: Vector3, radius: float) -> int:
 	var count: int = 0
 	for u in game.units:
 		var unit: Unit = u
-		if unit.alive and _is_enemy_team(unit.team) and _dist_xz(unit.get_horizontal_position(), pos) <= radius:
+		if unit.alive and not unit.is_worker() and _is_enemy_team(unit.team) and _dist_xz(unit.get_horizontal_position(), pos) <= radius:
 			count += 1
 	for b in game.buildings:
 		var building: Building = b

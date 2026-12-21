@@ -823,7 +823,7 @@ func _build_start_overlay() -> void:
 	column.add_theme_constant_override("separation", 12)
 	panel.add_child(column)
 
-	var overline: Label = _label("2.5D RTS  ·  2 盟友 vs 敌方 AI 指挥官", 13, C_ACCENT)
+	var overline: Label = _label("2.5D RTS  ·  2 盟友 vs 2 敌方 AI 指挥官", 13, C_ACCENT)
 	column.add_child(overline)
 	var title: Label = _label("AI 副官", 58, C_GOLD)
 	column.add_child(title)
@@ -837,7 +837,7 @@ func _build_start_overlay() -> void:
 	intro.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	intro.add_theme_font_size_override("normal_font_size", 15)
 	intro.add_theme_color_override("default_color", C_TEXT)
-	intro.text = "[color=#9fb3c8]你没有自己的基地和部队，也不能直接微操。[/color]\n[color=#dce7f2]你是战略指挥官：用 8 种战略指令改变 AI 盟友的计划。它会自行运营、造兵、侦察、攻防、回防和换家，并在右侧告诉你为什么听、为什么拒绝。[/color]\n[color=#f2cc70]2 名 AI 盟友 vs 敌方 AI 指挥官 · 在指令面板上方选择指挥对象 · 摧毁敌方全部总部获胜。[/color]"
+	intro.text = "[color=#9fb3c8]你没有自己的基地和部队，也不能直接微操。[/color]\n[color=#dce7f2]你是战略指挥官：用 8 种战略指令改变 AI 盟友的计划。它会自行运营、造兵、侦察、攻防、回防和换家，并在右侧告诉你为什么听、为什么拒绝。[/color]\n[color=#f2cc70]2 名 AI 盟友 vs 2 名敌方 AI 指挥官 · 在指令面板上方选择指挥对象 · 摧毁敌方全部总部获胜。[/color]"
 	column.add_child(intro)
 
 	var grid: GridContainer = GridContainer.new()
@@ -1247,7 +1247,7 @@ func _refresh_top() -> void:
 	if game.game_over:
 		wave_label.text = "对局结束"
 	elif game.multi_ai_mode:
-		wave_label.text = "2 盟友 vs 敌方指挥官"
+		wave_label.text = "2 盟友 vs 2 敌方指挥官"
 	else:
 		var next_in: float = maxf(0.0, game.next_wave_time - game.sim_time)
 		if game.wave_number <= 0:

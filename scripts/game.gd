@@ -100,8 +100,9 @@ func start(p_seed: int, p_visual: bool = true, p_multi_ai: bool = false) -> void
 		0: GameData.START_RESOURCES,
 		1: GameData.START_RESOURCES,
 		GameData.TEAM_ALLY_B: GameData.START_RESOURCES,
+		GameData.TEAM_ENEMY_B: GameData.START_RESOURCES,
 	}
-	income_total = {0: 0.0, 1: 0.0, GameData.TEAM_ALLY_B: 0.0}
+	income_total = {0: 0.0, 1: 0.0, GameData.TEAM_ALLY_B: 0.0, GameData.TEAM_ENEMY_B: 0.0}
 	ais.clear()
 	ai = null
 	wave_number = 0
@@ -385,6 +386,9 @@ func _spawn_starting_bases() -> void:
 		var ally_b_hq := place_starting_building(GameData.TEAM_ALLY_B, "hq", MapData.S_ALLY_B, "")
 		if ally_b_hq != null:
 			ally_b_hq.finish_now()
+		var enemy_b_hq := place_starting_building(GameData.TEAM_ENEMY_B, "hq", MapData.S_ENEMY_B, "")
+		if enemy_b_hq != null:
+			enemy_b_hq.finish_now()
 		# Every commander starts from one HQ in the vertical slice.
 		return
 	# Legacy single-AI mode keeps the static enemy strongpoint and scripted waves.
@@ -397,7 +401,7 @@ func _spawn_starting_bases() -> void:
 func _spawn_commanders() -> void:
 	var teams: Array[int] = [GameData.TEAM_ALLY]
 	if multi_ai_mode:
-		teams = [GameData.TEAM_ALLY, GameData.TEAM_ALLY_B, GameData.TEAM_ENEMY]
+		teams = [GameData.TEAM_ALLY, GameData.TEAM_ALLY_B, GameData.TEAM_ENEMY, GameData.TEAM_ENEMY_B]
 	for team_id in teams:
 		var commander := AICommander.new()
 		commander.setup(self, team_id)
@@ -688,6 +692,8 @@ func get_primary_hq(team: int) -> Building:
 		anchor_cell = MapData.S_ENEMY
 	elif team == GameData.TEAM_ALLY_B:
 		anchor_cell = MapData.S_ALLY_B
+	elif team == GameData.TEAM_ENEMY_B:
+		anchor_cell = MapData.S_ENEMY_B
 	var anchor := map_data.footprint_center("hq", anchor_cell)
 	for b in buildings:
 		if b.alive and b.team == team and b.building_kind == "hq":
@@ -706,6 +712,8 @@ func get_primary_hq_position(team: int) -> Vector3:
 		return map_data.footprint_center("hq", MapData.S_ENEMY)
 	if team == GameData.TEAM_ALLY_B:
 		return map_data.footprint_center("hq", MapData.S_ALLY_B)
+	if team == GameData.TEAM_ENEMY_B:
+		return map_data.footprint_center("hq", MapData.S_ENEMY_B)
 	return map_data.footprint_center("hq", MapData.S_ALLY)
 
 func get_income_rate(team: int) -> float:
@@ -987,9 +995,9 @@ func on_entity_died(entity: Entity, source: Node = null) -> void:
 	if source != null and source is Entity:
 		source_label = (source as Entity).entity_label
 		entry["by"] = source_label
-	if entity.team == 1 and not entity.is_building():
+	if GameData.is_enemy_team(entity.team) and not entity.is_building():
 		entry["event"] = "enemy_unit_killed"
-	elif entity.team == 1 and entity.is_building():
+	elif GameData.is_enemy_team(entity.team) and entity.is_building():
 		entry["event"] = "enemy_building_killed"
 	elif GameData.is_allied_team(entity.team):
 		entry["event"] = "ally_lost"
@@ -1054,7 +1062,7 @@ func _update_economy(dt: float) -> void:
 
 func _update_specials(dt: float) -> void:
 	for sp in special_points:
-		var counts: Dictionary = {0: 0, 1: 0, GameData.TEAM_ALLY_B: 0}
+		var counts: Dictionary = {0: 0, 1: 0, GameData.TEAM_ALLY_B: 0, GameData.TEAM_ENEMY_B: 0}
 		for u in units:
 			if not u.alive or u.team == GameData.TEAM_NEUTRAL:
 				continue
@@ -1062,7 +1070,7 @@ func _update_specials(dt: float) -> void:
 				if counts.has(u.team):
 					counts[u.team] = int(counts[u.team]) + 1
 		var ally_count: int = int(counts[0]) + int(counts[GameData.TEAM_ALLY_B])
-		var enemy_count: int = int(counts[1])
+		var enemy_count: int = int(counts[1]) + int(counts[GameData.TEAM_ENEMY_B])
 		sp.contested = ally_count > 0 and enemy_count > 0
 		var capturing_team: int = -1
 		var can_capture: bool = false
@@ -1071,8 +1079,8 @@ func _update_specials(dt: float) -> void:
 				capturing_team = GameData.TEAM_ALLY if int(counts[0]) > 0 else GameData.TEAM_ALLY_B
 				can_capture = true
 		elif enemy_count > 0 and ally_count == 0:
-			if sp.owner_team != GameData.TEAM_ENEMY:
-				capturing_team = GameData.TEAM_ENEMY
+			if not GameData.is_enemy_team(sp.owner_team):
+				capturing_team = GameData.TEAM_ENEMY if int(counts[1]) > 0 else GameData.TEAM_ENEMY_B
 				can_capture = true
 		if can_capture:
 			if sp.capture_team != capturing_team:
@@ -1198,9 +1206,10 @@ func _cleanup_dead() -> void:
 func _check_game_over() -> void:
 	if game_over:
 		return
-	var enemy_hqs := get_team_hqs(GameData.TEAM_ENEMY)
+	var enemy_hqs: Array[Building] = get_team_hqs(GameData.TEAM_ENEMY)
 	var ally_hqs: Array[Building] = get_team_hqs(GameData.TEAM_ALLY)
 	if multi_ai_mode:
+		enemy_hqs.append_array(get_team_hqs(GameData.TEAM_ENEMY_B))
 		ally_hqs.append_array(get_team_hqs(GameData.TEAM_ALLY_B))
 	var victory: bool = false
 	var defeat: bool = false
@@ -1214,7 +1223,7 @@ func _check_game_over() -> void:
 	running = false
 	result = "victory" if victory else "defeat"
 	if victory:
-		result_detail = "黑棘城邦的总部全部被摧毁。"
+		result_detail = "黑棘城邦与紫星城邦的总部全部被摧毁。" if multi_ai_mode else "黑棘城邦的总部全部被摧毁。"
 	else:
 		result_detail = "银溪城邦和青岚城邦的总部全部被摧毁。"
 	_clear_transients()
@@ -1222,7 +1231,7 @@ func _check_game_over() -> void:
 		var commander: AICommander = ai_entry
 		if commander == null:
 			continue
-		var won: bool = GameData.is_allied_team(commander.team) if victory else commander.team == GameData.TEAM_ENEMY
+		var won: bool = GameData.is_allied_team(commander.team) if victory else GameData.is_enemy_team(commander.team)
 		commander.on_game_over(won)
 
 # ---------------------------------------------------------------------------
@@ -1254,6 +1263,10 @@ func _resolve_unit_overlaps() -> void:
 			for j in range(i + 1, units.size()):
 				var b: Unit = units[j]
 				if not b.alive:
+					continue
+				# Units may only push friendly units aside; neutral and enemy units
+				# stay put so the player's units cannot shove other armies around.
+				if not GameData.teams_allied(a.team, b.team):
 					continue
 				var pa: Vector3 = a.get_horizontal_position()
 				var pb: Vector3 = b.get_horizontal_position()

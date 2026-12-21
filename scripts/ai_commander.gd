@@ -21,11 +21,15 @@ const BASE_THREAT_POWER := 80.0
 const RECON_STANDOFF := 13.0
 const RECON_INTERVAL := 45.0
 const SCOUT_TASK_TIMEOUT := 65.0
-const SCOUT_AVOID_DELAY := 1.0
-const SCOUT_AVOID_REPLAN_INTERVAL := 2.5
+const SCOUT_CONTINUE_RADIUS := 32.0
+const SCOUT_AVOID_DELAY := 0.5
+const SCOUT_AVOID_REPLAN_INTERVAL := 2.0
 const SCOUT_AVOID_CELL_PENALTY := 35.0
-const SCOUT_AVOID_UNIT_MARGIN := 7.0
-const SCOUT_AVOID_TOWER_MARGIN := 9.0
+const SCOUT_AVOID_UNIT_MARGIN := 10.0
+const SCOUT_AVOID_TOWER_MARGIN := 12.0
+const SCOUT_AVOID_DETECTION_BONUS := 3.0
+const AUTO_PING_DELAY := 3.0
+const AUTO_PING_COOLDOWN := 15.0
 const EXPAND_CLUSTER_RADIUS := 32.0
 const MAX_HQ_TARGET := 3
 const TOWER_TARGET := 2
@@ -129,10 +133,11 @@ var _regroup_until: float = -1.0
 var _regroup_cooldown_until: float = 0.0
 
 # --- Scouting -------------------------------------------------------------
-var scout_unit_id: int = 0
-var scout_task: Dictionary = {}
+var scout_tasks: Array[Dictionary] = []
+var active_scout_pings: Array[int] = []
 var enemy_recon_time: float = -999.0
 var _scout_retry_at: float = 0.0
+var _auto_ping_cancel_until: Dictionary = {}
 
 # --- Special points -------------------------------------------------------
 var special_target_index: int = -1
@@ -184,6 +189,12 @@ func _init_personality() -> void:
 		p["expansion"] = 50.0
 		p["emergency_reserve"] = 20.0
 		p["unit_ratios"] = {"melee": 4.0, "ranged": 3.0, "siege": 1.0, "scout": 1.0, "support": 1.0, "air": 2.0}
+	elif team == GameData.TEAM_ENEMY_B:
+		p["title"] = "重装压制"
+		p["aggression"] = 70.0
+		p["expansion"] = 55.0
+		p["emergency_reserve"] = 30.0
+		p["unit_ratios"] = {"melee": 4.0, "ranged": 3.0, "siege": 2.0, "scout": 1.0, "support": 1.0, "air": 2.0}
 	personality = p
 
 func _aggression_ratio() -> float:
@@ -286,8 +297,9 @@ func on_entity_died(entity: Entity, _source: Entity = null) -> void:
 		memory.erase(key)
 	if not entity.is_building() and entity.team == team:
 		_unit_orders.erase(entity.get_instance_id())
-		if entity.get_instance_id() == scout_unit_id:
-			_release_scout()
+		for i in range(scout_tasks.size() - 1, -1, -1):
+			if int(scout_tasks[i].get("unit_id", 0)) == entity.get_instance_id():
+				scout_tasks.remove_at(i)
 
 func on_building_complete(_building: Building) -> void:
 	_orders_dirty = true
@@ -765,11 +777,12 @@ func _strategy_build() -> void:
 		reserve_for_build = tower_cost
 		if spendable >= tower_cost:
 			var tower_site: Vector2i = Vector2i(int(defend_ping.get("site_x", -1)), int(defend_ping.get("site_y", -1)))
+			var tower_near_radius: float = _tower_spacing_radius()
 			if tower_site.x < 0:
-				tower_site = _find_tower_site(defend_ping["pos"])
+				tower_site = _find_tower_site(defend_ping["pos"], tower_near_radius)
 			var built_tower: Building = _place_tower(tower_site)
 			if built_tower == null:
-				tower_site = _find_tower_site(defend_ping["pos"])
+				tower_site = _find_tower_site(defend_ping["pos"], tower_near_radius)
 				built_tower = _place_tower(tower_site)
 			if built_tower != null:
 				defend_ping["tower_built"] = true
@@ -880,9 +893,10 @@ func _strategy_build() -> void:
 			if spendable >= hq_cost:
 				var site: Vector2i = _find_expansion_site(ci)
 				if site.x >= 0:
-					var hq: Building = _place_hq(site, 0)
-					if hq != null:
-						return
+					if _auto_ping_allowed("expand"):
+						var center_cell: Vector2i = map_data.clusters[ci]["center"]
+						_issue_auto_ping("expand", map_data.cell_to_world(center_cell, true))
+					return
 			else:
 				reserve_for_build = hq_cost
 				build_note = "攒钱扩张总部"
@@ -925,11 +939,39 @@ func _find_production_site(pos: Vector3) -> Vector2i:
 		site = game.find_build_site(team, "barracks", pos, 5, 0.0, GameData.BASE_BUILD_RADIUS, true, Game.BUILDING_GAP_CELLS)
 	return site
 
-func _find_tower_site(near: Vector3) -> Vector2i:
-	var site: Vector2i = game.find_build_site(team, "tower", near, 8, 0.0, GameData.BASE_BUILD_RADIUS, false, Game.BUILDING_GAP_CELLS)
-	if site.x < 0:
-		site = game.find_build_site(team, "tower", near, 8, 0.0, GameData.BASE_BUILD_RADIUS, true, Game.BUILDING_GAP_CELLS)
-	return site
+func _tower_spacing_radius() -> float:
+	# Beacons and towers must stay within half a tower's attack range of each other.
+	return float(GameData.TOWER.get("range", 0.0)) * 0.5
+
+func _find_tower_site(near: Vector3, max_near_distance: float = -1.0) -> Vector2i:
+	var spacing: float = _tower_spacing_radius()
+	var scan_cells: int = 8
+	if max_near_distance > 0.0:
+		scan_cells = maxi(1, int(ceil(max_near_distance / MapData.CELL)))
+	var center_cell: Vector2i = map_data.world_to_cell(near)
+	var best: Vector2i = Vector2i(-1, -1)
+	var best_score: float = INF
+	for dy in range(-scan_cells, scan_cells + 1):
+		for dx in range(-scan_cells, scan_cells + 1):
+			var c: Vector2i = center_cell + Vector2i(dx, dy)
+			if c.x < 1 or c.y < 1 or c.x >= MapData.SIZE - 1 or c.y >= MapData.SIZE - 1:
+				continue
+			if not game.map_data.can_place("tower", c):
+				continue
+			if not game._can_place_site(team, "tower", c, 0.0, GameData.BASE_BUILD_RADIUS, false, Game.BUILDING_GAP_CELLS):
+				# Fall back to ignoring units when every free tile is crowded.
+				if not game._can_place_site(team, "tower", c, 0.0, GameData.BASE_BUILD_RADIUS, true, Game.BUILDING_GAP_CELLS):
+					continue
+			var center: Vector3 = map_data.footprint_center("tower", c)
+			var near_dist: float = _dist_xz(center, near)
+			if max_near_distance > 0.0 and near_dist > max_near_distance:
+				continue
+			if _has_tower_near(center, spacing):
+				continue
+			if near_dist < best_score:
+				best_score = near_dist
+				best = c
+	return best
 
 func _find_expansion_site(ci: int) -> Vector2i:
 	if ci < 0 or ci >= map_data.clusters.size():
@@ -1062,69 +1104,181 @@ func _update_rally() -> void:
 # Scouting
 # ---------------------------------------------------------------------------
 
-func _update_scout() -> void:
-	var active_scout: Dictionary = _accepted_ping("scout")
-	if not scout_task.is_empty() and String(scout_task.get("kind", "")) == "ping":
-		if active_scout.is_empty() or int(scout_task.get("ping_id", 0)) != int(active_scout.get("id", -1)):
-			_release_scout()
-	if not active_scout.is_empty():
-		if scout_task.is_empty() and sim_time >= _scout_retry_at:
-			_assign_scout(active_scout["pos"], "ping", int(active_scout.get("id", 0)), -1)
-	elif scout_task.is_empty() and sim_time >= _scout_retry_at:
-		var target: Dictionary = _choose_scout_target()
-		if not target.is_empty():
-			_assign_scout(target["pos"], String(target["kind"]), 0, int(target.get("index", -1)))
-	if scout_task.is_empty():
-		return
-	var unit: Unit = _scout_unit()
-	if unit == null:
-		_release_scout()
-		return
-	if not bool(scout_task.get("arrived", false)) and sim_time - float(scout_task.get("started_at", sim_time)) >= SCOUT_TASK_TIMEOUT:
-		_release_scout()
-		_scout_retry_at = sim_time + 1.0
-		return
-	var target_pos: Vector3 = scout_task["pos"]
-	if not bool(scout_task.get("arrived", false)):
-		if _dist_xz(unit.get_horizontal_position(), target_pos) <= 3.0:
-			scout_task["arrived"] = true
-			scout_task["dwell"] = 0.0
-			scout_task["avoiding"] = false
-			unit.order_hold_at(unit.get_horizontal_position())
-		else:
-			_update_scout_avoidance(unit, target_pos)
-	else:
-		scout_task["dwell"] = float(scout_task.get("dwell", 0.0)) + KNOWLEDGE_INTERVAL
-		if float(scout_task["dwell"]) >= 1.0:
-			_complete_scout_task()
+# ---------------------------------------------------------------------------
+# Scouting
+# ---------------------------------------------------------------------------
 
-func _update_scout_avoidance(unit: Unit, target_pos: Vector3) -> void:
+func _scout_task_by_unit(unit_id: int) -> Dictionary:
+	for task in scout_tasks:
+		if int(task.get("unit_id", 0)) == unit_id:
+			return task
+	return {}
+
+func _scout_task_for_ping(ping_id: int) -> Dictionary:
+	if ping_id <= 0:
+		return {}
+	for task in scout_tasks:
+		if int(task.get("ping_id", 0)) == ping_id:
+			return task
+	return {}
+
+func _scout_task_unit(task: Dictionary) -> Unit:
+	if task.is_empty():
+		return null
+	var unit_id: int = int(task.get("unit_id", 0))
+	if unit_id == 0:
+		return null
+	for u in game.get_team_units(team):
+		var unit: Unit = u
+		if unit.alive and unit.get_instance_id() == unit_id:
+			return unit
+	return null
+
+func _is_active_scout(unit: Unit) -> bool:
+	if unit == null:
+		return false
+	return not _scout_task_by_unit(unit.get_instance_id()).is_empty()
+
+func _human_scout_pings() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for id in pings_by_id.keys():
+		var ping: Dictionary = pings_by_id[id]
+		if String(ping.get("type", "")) != "scout" or bool(ping.get("auto", false)):
+			continue
+		if bool(ping.get("scout_complete", false)):
+			continue
+		if String(ping.get("status", "")) in ["pending", "accepted"]:
+			result.append(ping)
+	return result
+
+func _has_unassigned_scout_ping() -> bool:
+	for id in active_scout_pings:
+		if not pings_by_id.has(int(id)):
+			continue
+		if String(pings_by_id[int(id)].get("status", "")) != "accepted":
+			continue
+		if _scout_task_for_ping(int(id)).is_empty():
+			return true
+	return false
+
+func _send_scout_home(unit: Unit) -> void:
+	if unit == null or not unit.alive:
+		return
+	var home: Vector3 = _nearest_walkable_position(rally_point)
+	scout_tasks.append({
+		"unit_id": unit.get_instance_id(),
+		"kind": "return",
+		"pos": home,
+		"ping_id": 0,
+		"index": -1,
+		"arrived": false,
+		"dwell": 0.0,
+		"started_at": sim_time,
+		"threat_since": -1.0,
+		"avoiding": false,
+		"next_avoid_plan": 0.0,
+		"returning": true,
+		"auto": false,
+	})
+	_unit_orders.erase(unit.get_instance_id())
+	unit.order_move_to(home, "move", true)
+
+func _release_scout() -> void:
+	for task in scout_tasks:
+		_unit_orders.erase(int(task.get("unit_id", 0)))
+	scout_tasks.clear()
+	active_scout_pings.clear()
+
+func _update_scout() -> void:
+	# Retire tasks whose unit died; the accepted ping stays alive and is
+	# reassigned to the next free unit.
+	for i in range(scout_tasks.size() - 1, -1, -1):
+		if _scout_task_unit(scout_tasks[i]) == null:
+			scout_tasks.remove_at(i)
+	var unit_ids: Array[int] = []
+	for task in scout_tasks:
+		unit_ids.append(int(task.get("unit_id", 0)))
+	for unit_id in unit_ids:
+		var task: Dictionary = _scout_task_by_unit(unit_id)
+		if task.is_empty():
+			continue
+		var unit: Unit = _scout_task_unit(task)
+		if unit == null:
+			continue
+		if bool(task.get("returning", false)):
+			var home: Vector3 = task["pos"]
+			if _dist_xz(unit.get_horizontal_position(), home) <= 4.0:
+				scout_tasks.erase(task)
+				_unit_orders.erase(unit_id)
+				_orders_dirty = true
+				unit.order_hold_at(unit.get_horizontal_position())
+			elif unit.order_mode != "move" or unit.order_dest.distance_to(home) > 4.0:
+				unit.order_move_to(home, "move", true)
+			continue
+		var ping_id: int = int(task.get("ping_id", 0))
+		if ping_id > 0:
+			if not pings_by_id.has(ping_id) or String(pings_by_id[ping_id].get("status", "")) != "accepted":
+				scout_tasks.erase(task)
+				_unit_orders.erase(unit_id)
+				_orders_dirty = true
+				continue
+		var target_pos: Vector3 = task["pos"]
+		if not bool(task.get("arrived", false)):
+			if _dist_xz(unit.get_horizontal_position(), target_pos) <= 3.0:
+				task["arrived"] = true
+				task["dwell"] = 0.0
+				task["avoiding"] = false
+				unit.order_hold_at(unit.get_horizontal_position())
+			else:
+				_update_scout_avoidance(unit, task, target_pos)
+		else:
+			task["dwell"] = float(task.get("dwell", 0.0)) + KNOWLEDGE_INTERVAL
+			if float(task["dwell"]) >= 1.0:
+				_complete_scout_task(task)
+	# Assign accepted scout orders to free units; up to two squads.
+	for ping_id in active_scout_pings.duplicate():
+		if not pings_by_id.has(int(ping_id)):
+			continue
+		var ping: Dictionary = pings_by_id[int(ping_id)]
+		if String(ping.get("status", "")) != "accepted":
+			continue
+		if not _scout_task_for_ping(int(ping_id)).is_empty():
+			continue
+		if scout_tasks.size() >= 2:
+			break
+		_assign_scout(ping["pos"], "ping", int(ping_id), -1, bool(ping.get("auto", false)))
+	# Automatic scouting uses one squad only and never competes with human
+	# scout orders. Its preview ping gives the player a 3 s cancel window.
+	if _human_scout_pings().is_empty() and scout_tasks.is_empty() and not _has_open_auto_ping("scout") and _auto_ping_allowed("scout"):
+		var target: Dictionary = _choose_scout_target()
+		if not target.is_empty() and _pick_scout_unit(target["pos"]) != null:
+			_issue_auto_ping("scout", target["pos"])
+
+func _update_scout_avoidance(unit: Unit, task: Dictionary, target_pos: Vector3) -> void:
 	var threats: Array[Dictionary] = _scout_threats(unit, target_pos)
-	var threat_since: float = float(scout_task.get("threat_since", -1.0))
-	var avoiding: bool = bool(scout_task.get("avoiding", false))
+	var threat_since: float = float(task.get("threat_since", -1.0))
+	var avoiding: bool = bool(task.get("avoiding", false))
 	if threats.is_empty():
-		scout_task["threat_since"] = -1.0
-		scout_task["avoiding"] = false
+		task["threat_since"] = -1.0
+		task["avoiding"] = false
 		if avoiding or unit.order_mode != "scout":
 			unit.order_move_to(target_pos, "scout", true)
 		return
 	if threat_since < 0.0:
 		threat_since = sim_time
-		scout_task["threat_since"] = threat_since
+		task["threat_since"] = threat_since
 	if sim_time - threat_since < SCOUT_AVOID_DELAY:
-		# Give the scout one second of reaction time before breaking off its
-		# approach; until then it keeps the current order.
 		if not avoiding and unit.order_mode != "scout":
 			unit.order_move_to(target_pos, "scout", true)
 		return
-	var next_plan_at: float = float(scout_task.get("next_avoid_plan", 0.0))
+	var next_plan_at: float = float(task.get("next_avoid_plan", 0.0))
 	if avoiding and sim_time < next_plan_at and not unit.order_path.is_empty():
 		return
 	if _order_scout_detour(unit, target_pos, threats):
-		scout_task["avoiding"] = true
-		scout_task["next_avoid_plan"] = sim_time + SCOUT_AVOID_REPLAN_INTERVAL
+		task["avoiding"] = true
+		task["next_avoid_plan"] = sim_time + SCOUT_AVOID_REPLAN_INTERVAL
 	else:
-		scout_task["avoiding"] = false
+		task["avoiding"] = false
 		unit.order_move_to(target_pos, "scout", true)
 
 func _order_scout_detour(unit: Unit, target_pos: Vector3, threats: Array[Dictionary]) -> bool:
@@ -1158,7 +1312,7 @@ func _order_scout_detour(unit: Unit, target_pos: Vector3, threats: Array[Diction
 func _scout_threats(unit: Unit, target_pos: Vector3) -> Array[Dictionary]:
 	var threats: Array[Dictionary] = []
 	var scout_pos: Vector3 = unit.get_horizontal_position()
-	var detect_radius: float = float(unit.vision) + GameData.UNIT_VISION_BONUS
+	var detect_radius: float = float(unit.vision) + GameData.UNIT_VISION_BONUS + SCOUT_AVOID_DETECTION_BONUS
 	for entry in game.units:
 		var enemy: Unit = entry as Unit
 		if enemy == null or not enemy.alive or enemy.team == team:
@@ -1193,13 +1347,15 @@ func _dist_to_segment_xz(point: Vector3, a: Vector3, b: Vector3) -> float:
 	var closest: Vector2 = ab * t
 	return (ap - closest).length()
 
-func _assign_scout(pos: Vector3, kind: String, ping_id: int, index: int) -> void:
+func _assign_scout(pos: Vector3, kind: String, ping_id: int, index: int, auto: bool = false) -> Unit:
+	if scout_tasks.size() >= 2:
+		return null
 	var unit: Unit = _pick_scout_unit(pos)
 	if unit == null:
 		_scout_retry_at = sim_time + 2.0
-		return
-	scout_unit_id = unit.get_instance_id()
-	scout_task = {
+		return null
+	var task: Dictionary = {
+		"unit_id": unit.get_instance_id(),
 		"kind": kind,
 		"pos": pos,
 		"ping_id": ping_id,
@@ -1210,9 +1366,13 @@ func _assign_scout(pos: Vector3, kind: String, ping_id: int, index: int) -> void
 		"threat_since": -1.0,
 		"avoiding": false,
 		"next_avoid_plan": 0.0,
+		"returning": false,
+		"auto": auto,
 	}
-	_unit_orders.erase(scout_unit_id)
+	scout_tasks.append(task)
+	_unit_orders.erase(unit.get_instance_id())
 	unit.order_move_to(pos, "scout", true)
+	return unit
 
 func _pick_scout_unit(pos: Vector3) -> Unit:
 	# A unit can be walled in by its own base buildings. The fastest unit is not
@@ -1222,6 +1382,8 @@ func _pick_scout_unit(pos: Vector3) -> Unit:
 	for u in game.get_team_units(team):
 		var unit: Unit = u
 		if not unit.alive or unit.is_creep:
+			continue
+		if _is_active_scout(unit):
 			continue
 		if squad_state != "idle" and squad_ids.has(unit.get_instance_id()):
 			continue
@@ -1238,27 +1400,13 @@ func _pick_scout_unit(pos: Vector3) -> Unit:
 		best = unit
 	return best
 
-func _scout_unit() -> Unit:
-	if scout_unit_id == 0:
-		return null
-	for u in game.get_team_units(team):
-		var unit: Unit = u
-		if unit.alive and unit.get_instance_id() == scout_unit_id:
-			return unit
-	return null
-
-func _release_scout() -> void:
-	if scout_unit_id != 0:
-		_unit_orders.erase(scout_unit_id)
-	scout_unit_id = 0
-	scout_task = {}
-
-func _complete_scout_task() -> void:
-	var kind: String = String(scout_task.get("kind", ""))
-	var index: int = int(scout_task.get("index", -1))
+func _complete_scout_task(task: Dictionary) -> void:
+	var kind: String = String(task.get("kind", ""))
+	var index: int = int(task.get("index", -1))
+	var ping_id: int = int(task.get("ping_id", 0))
+	var unit: Unit = _scout_task_unit(task)
 	if kind == "ping":
-		var ping_id: int = int(scout_task.get("ping_id", 0))
-		if pings_by_id.has(ping_id):
+		if ping_id > 0 and pings_by_id.has(ping_id) and String(pings_by_id[ping_id].get("status", "")) == "accepted":
 			pings_by_id[ping_id]["scout_complete"] = true
 	elif kind == "cluster" and index >= 0:
 		scouted_clusters[index] = true
@@ -1266,36 +1414,54 @@ func _complete_scout_task() -> void:
 		scouted_specials[index] = true
 	elif kind == "recon":
 		enemy_recon_time = sim_time
-	_release_scout()
+	scout_tasks.erase(task)
+	if unit == null:
+		return
+	_unit_orders.erase(unit.get_instance_id())
+	# If another accepted scout order is still waiting for a unit, let this now
+	# free unit pick it up in the assignment pass below.
+	if _has_unassigned_scout_ping():
+		return
+	if _human_scout_pings().is_empty() and _auto_ping_allowed("scout") and scout_tasks.size() < 2:
+		var nearby: Dictionary = _choose_scout_target_near(unit.get_horizontal_position(), SCOUT_CONTINUE_RADIUS)
+		if not nearby.is_empty():
+			var issued: Dictionary = _issue_auto_ping("scout", nearby["pos"])
+			if not issued.is_empty():
+				return
+	_send_scout_home(unit)
 
 func _choose_scout_target() -> Dictionary:
-	var active_scout: Dictionary = _accepted_ping("scout")
-	if not active_scout.is_empty():
-		return {}
-	var own_base: Vector3 = game.get_primary_hq_position(team)
+	return _choose_scout_target_from(game.get_primary_hq_position(team), INF, true)
+
+func _choose_scout_target_near(origin: Vector3, max_distance: float) -> Dictionary:
+	return _choose_scout_target_from(origin, max_distance, false)
+
+func _choose_scout_target_from(origin: Vector3, max_distance: float, allow_recon: bool) -> Dictionary:
 	var best_pos: Vector3 = Vector3.ZERO
 	var best_kind: String = ""
 	var best_index: int = -1
 	var best_distance: float = INF
-	# Unknown resource clusters.
 	for ci in range(map_data.clusters.size()):
 		var scout_cluster: Dictionary = map_data.clusters[ci]
 		if int(scout_cluster.get("start_team", -1)) >= 0 or scouted_clusters.has(ci):
 			continue
 		var center: Vector3 = map_data.cell_to_world(scout_cluster["center"], true)
-		var distance: float = _dist_xz(own_base, center)
+		var distance: float = _dist_xz(origin, center)
+		if distance > max_distance:
+			continue
 		if distance < best_distance:
 			best_distance = distance
 			best_pos = center
 			best_kind = "cluster"
 			best_index = ci
-	# Unseen special points.
 	for si in range(map_data.special_defs.size()):
 		if scouted_specials.has(si):
 			continue
 		var cell: Vector2i = map_data.special_defs[si]["cell"]
 		var pos: Vector3 = map_data.cell_to_world(cell, true)
-		var distance: float = _dist_xz(own_base, pos)
+		var distance: float = _dist_xz(origin, pos)
+		if distance > max_distance:
+			continue
 		if distance < best_distance:
 			best_distance = distance
 			best_pos = pos
@@ -1303,7 +1469,8 @@ func _choose_scout_target() -> Dictionary:
 			best_index = si
 	if best_kind != "":
 		return {"kind": best_kind, "pos": best_pos, "index": best_index}
-	if sim_time - enemy_recon_time >= RECON_INTERVAL:
+	if allow_recon and sim_time - enemy_recon_time >= RECON_INTERVAL:
+		var own_base: Vector3 = game.get_primary_hq_position(team)
 		var enemy_base: Vector3 = _known_enemy_base()
 		var direction: Vector3 = own_base - enemy_base
 		direction.y = 0.0
@@ -1322,15 +1489,21 @@ func receive_ping(type: String, pos: Vector3, automatic: bool = false) -> Dictio
 		return {"ok": false, "reason": "战斗已经结束"}
 	if not GameData.PING_ORDER.has(type):
 		return {"ok": false, "reason": "未知指令"}
+	var is_preview: bool = automatic and _is_auto_preview_type(type)
+	if is_preview and not _auto_ping_allowed(type):
+		return {"ok": false, "reason": "同类自动计划尚未结束"}
+	if not automatic:
+		_cancel_pending_auto_pings(type)
 	var id: int = next_ping_id
 	next_ping_id += 1
+	var think_delay: float = AUTO_PING_DELAY if is_preview else PING_THINK_TIME
 	var ping: Dictionary = {
 		"id": id,
 		"type": type,
 		"pos": pos,
 		"status": "pending",
 		"time": sim_time,
-		"think_at": sim_time + PING_THINK_TIME,
+		"think_at": sim_time + think_delay,
 		"accepted_at": -1.0,
 		"completed_at": -1.0,
 		"reason": "",
@@ -1349,12 +1522,14 @@ func receive_ping(type: String, pos: Vector3, automatic: bool = false) -> Dictio
 		ping["barracks_type"] = _first_missing_type()
 	ping["marker_visible"] = game.visual_enabled and _is_friendly_commander()
 	if _is_friendly_commander():
-		game.spawn_ping_marker(id, pos, GameData.PING_PENDING_COLOR, true, type)
+		var pending_color: Color = GameData.AI_PING_COLOR if is_preview else GameData.PING_PENDING_COLOR
+		game.spawn_ping_marker(id, pos, pending_color, true, type)
 	pings_by_id[id] = ping
 	if automatic:
 		game.add_log("AI 自动下令：%s" % GameData.ping_label(type))
 	else:
 		game.add_log("收到指令：%s" % GameData.ping_label(type))
+	# Keep the new ping in history; the caller decides when to act on it.
 	_trim_ping_history()
 	return {"ok": true, "id": id}
 
@@ -1435,19 +1610,75 @@ func _trim_ping_history() -> void:
 		pings_by_id.erase(id)
 
 func _accepted_ping(type: String) -> Dictionary:
+	if type == "scout":
+		for id in active_scout_pings:
+			if pings_by_id.has(int(id)):
+				return pings_by_id[int(id)]
+		return {}
 	if active_pings.has(type):
 		var id: int = int(active_pings[type])
 		if pings_by_id.has(id):
 			return pings_by_id[id]
 	return {}
 
+func _accepted_manual_ping(type: String) -> Dictionary:
+	var ping: Dictionary = _accepted_ping(type)
+	if not ping.is_empty() and bool(ping.get("auto", false)):
+		return {}
+	return ping
+
+func _is_auto_preview_type(type: String) -> bool:
+	return type in ["scout", "attack", "expand"]
+
+func _find_open_ping_of_type(type: String) -> Dictionary:
+	for id in pings_by_id.keys():
+		var ping: Dictionary = pings_by_id[id]
+		if String(ping.get("type", "")) != type:
+			continue
+		if String(ping.get("status", "")) in ["pending", "accepted"]:
+			return ping
+	return {}
+
+func _has_open_auto_ping(type: String) -> bool:
+	for id in pings_by_id.keys():
+		var ping: Dictionary = pings_by_id[id]
+		if String(ping.get("type", "")) != type:
+			continue
+		if bool(ping.get("auto", false)) and String(ping.get("status", "")) in ["pending", "accepted"]:
+			return true
+	return false
+
+func _auto_ping_allowed(type: String) -> bool:
+	if sim_time < float(_auto_ping_cancel_until.get(type, -1.0)):
+		return false
+	return _find_open_ping_of_type(type).is_empty()
+
+func _issue_auto_ping(type: String, pos: Vector3) -> Dictionary:
+	if not _is_auto_preview_type(type):
+		return {}
+	if not _auto_ping_allowed(type):
+		return {}
+	return receive_ping(type, pos, true)
+
+func _cancel_pending_auto_pings(type: String) -> void:
+	for id in pings_by_id.keys():
+		var ping: Dictionary = pings_by_id[id]
+		if String(ping.get("type", "")) != type or not bool(ping.get("auto", false)):
+			continue
+		if String(ping.get("status", "")) == "pending":
+			_finish_ping(ping, "canceled", "玩家接管")
+		elif type == "scout" and String(ping.get("status", "")) == "accepted":
+			# A human scout order takes over the single automatic scout slot.
+			_finish_ping(ping, "canceled", "玩家接管")
+
 func _update_pings() -> void:
 	# Validate pending pings after a short thinking delay.
 	var ids: Array = active_pings.values()
+	ids.append_array(active_scout_pings)
 	for id in ids:
-		var ping: Dictionary = pings_by_id.get(int(id), {})
-		if ping.is_empty():
+		if not pings_by_id.has(int(id)):
 			continue
+		var ping: Dictionary = pings_by_id[int(id)]
 		if _ping_complete(ping):
 			_finish_ping(ping, "completed", "已完成")
 	for id in pings_by_id.keys():
@@ -1459,39 +1690,59 @@ func _update_pings() -> void:
 			_remove_ping_marker(ping)
 
 func _decide_ping(ping: Dictionary) -> void:
+	var type: String = String(ping["type"])
+	var is_auto: bool = bool(ping.get("auto", false))
+	var is_auto_preview: bool = is_auto and _is_auto_preview_type(type)
 	var verdict: Dictionary = _validate_ping(ping)
 	if not bool(verdict.get("ok", false)):
+		if is_auto_preview:
+			# Automatic plans fail silently; only player-issued orders are rejected
+			# with the player-facing reason and tone.
+			_finish_ping(ping, "canceled", "自动计划失效")
+			return
 		ping["status"] = "rejected"
 		ping["reason"] = String(verdict.get("reason", "做不到"))
 		ping["rejected_at"] = sim_time
 		ping["marker_remove_at"] = sim_time + REJECT_MARKER_TIME
 		game.set_ping_color(int(ping["id"]), GameData.PING_REJECTED_COLOR)
-		game.add_log("拒绝指令：%s（%s）" % [GameData.ping_label(String(ping["type"])), String(ping["reason"])])
+		game.add_log("拒绝指令：%s（%s）" % [GameData.ping_label(type), String(ping["reason"])])
 		_announce("不行，这个指令现在执行不了。", "annoyed", "speech")
 		return
-	var type: String = String(ping["type"])
-	if active_pings.has(type):
-		var old_id: int = int(active_pings[type])
-		if old_id != int(ping["id"]) and pings_by_id.has(old_id):
-			_finish_ping(pings_by_id[old_id], "replaced", "被新指令替换")
-	active_pings[type] = int(ping["id"])
+	if type == "scout":
+		active_scout_pings.append(int(ping["id"]))
+	else:
+		if active_pings.has(type):
+			var old_id: int = int(active_pings[type])
+			if old_id != int(ping["id"]) and pings_by_id.has(old_id):
+				_finish_ping(pings_by_id[old_id], "replaced", "被新指令替换")
+		active_pings[type] = int(ping["id"])
 	ping["status"] = "accepted"
 	ping["accepted_at"] = sim_time
 	ping["reason"] = ""
 	for key in verdict.keys():
 		if key != "ok":
 			ping[key] = verdict[key]
-	game.set_ping_color(int(ping["id"]), GameData.PING_ACCEPTED_COLOR)
-	if bool(ping.get("auto", false)):
+	if is_auto_preview:
+		game.set_ping_color(int(ping["id"]), GameData.AI_PING_COLOR)
+	else:
+		game.set_ping_color(int(ping["id"]), GameData.PING_ACCEPTED_COLOR)
+	if is_auto:
 		game.add_log("AI 自动执行：%s" % GameData.ping_label(type))
 	else:
 		game.add_log("接受指令：%s" % GameData.ping_label(type))
+	if type == "scout":
+		# A scout order is valid even without an available unit. It stays accepted
+		# and waits for the first suitable unit instead of being rejected.
+		pass
 	# Apply any formation state changes before the accept line is announced.
 	if type == "attack" or type == "all_in":
 		_on_attack_ping_accepted(ping)
 	elif type == "retreat":
 		_on_retreat_ping_accepted(ping)
-	_announce_accept(ping)
+	if is_auto_preview and String(ping.get("status", "")) != "accepted":
+		return
+	if not is_auto_preview:
+		_announce_accept(ping)
 	# Re-evaluate strategy promptly (within ~0.3 s) after a ping is accepted.
 	_strategy_timer = maxf(_strategy_timer, STRATEGY_INTERVAL - 0.3)
 	_orders_timer = minf(_orders_timer, 0.2)
@@ -1533,13 +1784,21 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 				return {"ok": false, "reason": "总部已经够多了"}
 			return {"ok": true, "cluster_index": ci}
 		"defend":
-			if _has_tower_near(pos, 9.0):
-				return {"ok": false, "reason": "这里附近已经有防御塔了"}
-			var tower_site: Vector2i = _find_tower_site(pos)
+			var half_range: float = _tower_spacing_radius()
+			if _has_tower_near(pos, half_range):
+				return {"ok": false, "reason": "附近已有防御塔，命令被取消"}
+			var tower_site: Vector2i = _find_tower_site(pos, half_range)
 			if tower_site.x < 0:
+				if _own_hq_near(pos, GameData.BASE_BUILD_RADIUS):
+					return {"ok": false, "reason": "附近已有防御塔，命令被取消"}
 				return {"ok": false, "reason": "这里不在总部建造范围内，没法补防御塔"}
 			return {"ok": true, "site_x": tower_site.x, "site_y": tower_site.y}
 		"attack", "all_in":
+			# Automatic attack previews are only valid when the staging army can
+			# actually launch the push. Human attack orders stay permissive.
+			if bool(ping.get("auto", false)) and type == "attack":
+				if _staging_units().size() < _attack_min():
+					return {"ok": false, "reason": "集结点兵力不足，取消自动进攻"}
 			# Be permissive: any available field unit (or the current attack squad)
 			# can act on the order. Only reject when there is literally nobody to
 			# send or nobody can path to the target.
@@ -1568,8 +1827,19 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 		"scout":
 			if not _can_reach(pos):
 				return {"ok": false, "reason": "太远了，部队到不了那里"}
-			if _pick_scout_unit(pos) == null:
-				return {"ok": false, "reason": "编队正在作战，抽不出侦察兵"}
+			# Wait for a suitable unit instead of rejecting the order. Only cap the
+			# number of simultaneous scout squads (pending + accepted orders).
+			var open_scouts: int = 0
+			for other_id in pings_by_id.keys():
+				if int(other_id) == int(ping.get("id", 0)):
+					continue
+				var other: Dictionary = pings_by_id[other_id]
+				if String(other.get("type", "")) != "scout" or bool(other.get("scout_complete", false)):
+					continue
+				if String(other.get("status", "")) in ["pending", "accepted"]:
+					open_scouts += 1
+			if open_scouts >= 2:
+				return {"ok": false, "reason": "最多只能同时派出两支侦察小队"}
 			return {"ok": true}
 		"retreat":
 			if not _can_reach(pos):
@@ -1681,9 +1951,19 @@ func _finish_ping(ping: Dictionary, status: String, reason: String) -> void:
 	if status == "completed":
 		ping["completed_at"] = sim_time
 	var type: String = String(ping["type"])
-	var was_active: bool = active_pings.has(type) and int(active_pings[type]) == int(ping["id"])
-	if was_active:
-		active_pings.erase(type)
+	if bool(ping.get("auto", false)) and status == "canceled" and reason != "玩家接管":
+		# A canceled automatic plan should not be immediately re-issued on the
+		# next strategy tick. The human's cancellation must have an effect.
+		_auto_ping_cancel_until[type] = sim_time + AUTO_PING_COOLDOWN
+	var was_active: bool = false
+	if type == "scout":
+		was_active = active_scout_pings.has(int(ping["id"]))
+		if was_active:
+			active_scout_pings.erase(int(ping["id"]))
+	else:
+		was_active = active_pings.has(type) and int(active_pings[type]) == int(ping["id"])
+		if was_active:
+			active_pings.erase(type)
 	_remove_ping_marker(ping)
 	if not was_active:
 		return
@@ -1713,8 +1993,8 @@ func _choose_goal() -> void:
 	var own_base: Vector3 = game.get_primary_hq_position(team)
 	var rally_ping: Dictionary = _accepted_ping("rally")
 	var retreat_ping: Dictionary = _accepted_ping("retreat")
-	var attack_ping: Dictionary = _accepted_ping("attack")
-	var all_in_ping: Dictionary = _accepted_ping("all_in")
+	var attack_ping: Dictionary = _accepted_manual_ping("attack")
+	var all_in_ping: Dictionary = _accepted_manual_ping("all_in")
 	var manual_attack: Dictionary = attack_ping if not attack_ping.is_empty() else all_in_ping
 	var squad_units: Array[Unit] = _squad_units()
 
@@ -1781,8 +2061,8 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 			var rally_intel_ready: bool = _enemy_intel_ready()
 			var rally_blind_push: bool = not rally_intel_ready and planned_army >= _doom_push_army()
 			if (rally_intel_ready or rally_blind_push) and army_power >= rally_enemy_est * _attack_ratio():
-				if _begin_auto_attack(_known_enemy_base()):
-					return _make_goal("attack", squad_target, "auto", "从集结点主动进攻")
+				if _auto_ping_allowed("attack"):
+					_issue_auto_ping("attack", _known_enemy_base())
 		return _make_goal("gather", rally_point, "auto", "长期集结待命")
 	# A freshly launched wave is coming to us. Stay behind the towers instead of
 	# marching out to meet it in the open; the tower advantage is worth more than
@@ -1793,6 +2073,10 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 	# ignore the timer and race the next wave to the enemy headquarters.
 	if (game.next_wave_time - sim_time) < 25.0 and units.size() < _doom_push_army():
 		return _make_goal("gather", _retreat_point(units), "auto", "敌军来袭，依托防御塔防守")
+	if _has_open_auto_ping("attack") and squad_state != "attacking":
+		# An automatic attack order is waiting for its 3-second cancellation
+		# window. Keep the staging army ready instead of marching it elsewhere.
+		return _make_goal("gather", rally_point, "auto", "整军备战")
 	var intel_ready: bool = _enemy_intel_ready()
 	# A full army may commit even without fresh intel. Otherwise a stale scout
 	# sighting can freeze the game at the unit cap while waves only grow stronger.
@@ -1800,8 +2084,9 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 	if auto_attack_enabled and sim_time >= _attack_cooldown_until and staging.size() >= _attack_min() and (intel_ready or blind_push):
 		var enemy_est: float = maxf(enemy_power_estimate, 1.0)
 		if army_power >= enemy_est * _attack_ratio():
-			if _begin_auto_attack(_known_enemy_base()):
-				return _make_goal("attack", squad_target, "auto", "兵力已成军，强行推进" if blind_push else "战力占优，主动进攻")
+			if _auto_ping_allowed("attack"):
+				_issue_auto_ping("attack", _known_enemy_base())
+				return _make_goal("gather", rally_point, "auto", "整军备战")
 	# Capture a neutral special point when we have a small army and no better target.
 	var special_index: int = _special_goal_index()
 	if special_index >= 0:
@@ -1935,9 +2220,6 @@ func _announce_accept(ping: Dictionary) -> void:
 # Formation helpers
 # ---------------------------------------------------------------------------
 
-func _is_active_scout(unit: Unit) -> bool:
-	return scout_unit_id != 0 and unit.get_instance_id() == scout_unit_id and not scout_task.is_empty()
-
 func _squad_units() -> Array[Unit]:
 	var result: Array[Unit] = []
 	for u in game.get_team_units(team):
@@ -1995,6 +2277,21 @@ func _absorb_into_squad(units: Array[Unit]) -> void:
 func _on_attack_ping_accepted(ping: Dictionary) -> void:
 	var type: String = String(ping["type"])
 	var pos: Vector3 = ping["pos"]
+	if bool(ping.get("auto", false)):
+		# Automatic attack previews commit an automatic (non-manual) squad from
+		# the staging area. The squad remains cancellable from the normal ping UI.
+		if not _begin_auto_attack(pos):
+			_finish_ping(ping, "canceled", "自动进攻条件不足")
+			return
+		squad_ping_id = int(ping["id"])
+		_regroup_until = -1.0
+		return
+	# "All in" supersedes any normal attack order. Cancel the old attack beacon
+	# (but keep the squad: all-in is about to absorb every available soldier).
+	if type == "all_in":
+		var old_attack: Dictionary = _accepted_ping("attack")
+		if not old_attack.is_empty():
+			_finish_ping(old_attack, "canceled", "全员进攻替代")
 	# A new attack order supersedes a retreat. Clear the retreat first so its
 	# marker and voice line do not linger, then form the attacking squad from
 	# whatever field units are currently available.
@@ -2044,8 +2341,13 @@ func _on_retreat_ping_accepted(ping: Dictionary) -> void:
 	if squad_state == "attacking" or squad_state == "retreating":
 		group = _squad_units()
 	if group.is_empty():
-		if not scout_task.is_empty():
-			_release_scout()
+		if not scout_tasks.is_empty() or not active_scout_pings.is_empty():
+			for task in scout_tasks.duplicate():
+				_unit_orders.erase(int(task.get("unit_id", 0)))
+			scout_tasks.clear()
+			for scout_ping_id in active_scout_pings.duplicate():
+				if pings_by_id.has(int(scout_ping_id)):
+					_finish_ping(pings_by_id[int(scout_ping_id)], "canceled", "转入撤退")
 		group = _field_units()
 	squad_ids.clear()
 	for unit in group:
@@ -2159,7 +2461,8 @@ func _update_squad() -> void:
 			_squad_departed = true
 			if staging.size() >= REINFORCE_MIN:
 				_absorb_into_squad(staging)
-	_update_regroup(_squad_units())
+	if not squad_all_in:
+		_update_regroup(_squad_units())
 
 func _update_regroup(units: Array[Unit]) -> void:
 	if units.is_empty() or squad_target == Vector3.ZERO:
@@ -2316,7 +2619,7 @@ func _known_enemy_base() -> Vector3:
 			best_pos = center
 	if best_distance < INF:
 		return best_pos
-	if team == GameData.TEAM_ENEMY:
+	if GameData.is_enemy_team(team):
 		return map_data.cell_to_world(map_data.S_ALLY, true)
 	return map_data.cell_to_world(map_data.S_ENEMY, true)
 

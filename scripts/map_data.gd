@@ -13,7 +13,8 @@ const OBSTACLE := 3
 const S_ALLY := Vector2i(6, 33)
 const S_ENEMY := Vector2i(33, 6)
 const S_ALLY_B := Vector2i(33, 33)
-const BASE_STARTS: Array[Vector2i] = [S_ALLY, S_ENEMY, S_ALLY_B]
+const S_ENEMY_B := Vector2i(6, 6)
+const BASE_STARTS: Array[Vector2i] = [S_ALLY, S_ENEMY, S_ALLY_B, S_ENEMY_B]
 const ALLY_START_OFFSETS: Array[Vector2i] = [Vector2i(-2, 0), Vector2i(2, -1), Vector2i(0, 2)]
 const ENEMY_START_OFFSETS: Array[Vector2i] = [Vector2i(2, 0), Vector2i(-2, 1), Vector2i(0, -2)]
 const BASE_PLATEAU_RADIUS := 7
@@ -49,9 +50,11 @@ var unit_blockers: Dictionary = {}
 var ally_ramp_cell: Vector2i = Vector2i(-1, -1)
 var enemy_ramp_cell: Vector2i = Vector2i(-1, -1)
 var ally_b_ramp_cell: Vector2i = Vector2i(-1, -1)
+var enemy_b_ramp_cell: Vector2i = Vector2i(-1, -1)
 var ally_exit_cell: Vector2i = Vector2i(-1, -1)
 var enemy_exit_cell: Vector2i = Vector2i(-1, -1)
 var ally_b_exit_cell: Vector2i = Vector2i(-1, -1)
+var enemy_b_exit_cell: Vector2i = Vector2i(-1, -1)
 
 # Precomputed terrain-only neighbour links. Building occupancy is checked live in
 # find_path, so these links stay valid when buildings are placed or destroyed.
@@ -91,9 +94,11 @@ func setup(map_seed: int) -> void:
 	ally_ramp_cell = Vector2i(-1, -1)
 	enemy_ramp_cell = Vector2i(-1, -1)
 	ally_b_ramp_cell = Vector2i(-1, -1)
+	enemy_b_ramp_cell = Vector2i(-1, -1)
 	ally_exit_cell = Vector2i(-1, -1)
 	enemy_exit_cell = Vector2i(-1, -1)
 	ally_b_exit_cell = Vector2i(-1, -1)
+	enemy_b_exit_cell = Vector2i(-1, -1)
 	_flow_cache.clear()
 
 	_build_reservations()
@@ -589,7 +594,7 @@ func _build_reservations() -> void:
 	for c in SPECIAL_CENTERS:
 		_clear_circle(c, 5, false)
 	for base in BASE_STARTS:
-		var offsets: Array = ENEMY_START_OFFSETS if base == S_ENEMY else ALLY_START_OFFSETS
+		var offsets: Array = ENEMY_START_OFFSETS if base == S_ENEMY or base == S_ENEMY_B else ALLY_START_OFFSETS
 		for off in offsets:
 			var rc: Vector2i = base + off
 			if in_bounds(rc):
@@ -643,7 +648,7 @@ func _place_base_plateaus() -> void:
 					continue
 				if (c - base).length_squared() <= BASE_PLATEAU_RADIUS * BASE_PLATEAU_RADIUS:
 					cells[idx(c)] = HIGH
-		var dir: Vector2i = Vector2i(0, 1) if base == S_ENEMY else Vector2i(0, -1)
+		var dir: Vector2i = Vector2i(0, 1) if base == S_ENEMY or base == S_ENEMY_B else Vector2i(0, -1)
 		var ramp: Vector2i = base + dir * BASE_PLATEAU_RADIUS
 		var exit: Vector2i = ramp + dir
 		if in_bounds(ramp) and cells[idx(ramp)] == HIGH:
@@ -654,6 +659,9 @@ func _place_base_plateaus() -> void:
 		elif base == S_ENEMY:
 			enemy_ramp_cell = ramp
 			enemy_exit_cell = exit
+		elif base == S_ENEMY_B:
+			enemy_b_ramp_cell = ramp
+			enemy_b_exit_cell = exit
 		else:
 			ally_b_ramp_cell = ramp
 			ally_b_exit_cell = exit
@@ -780,6 +788,7 @@ func _register_points() -> void:
 			"start_team": -1,
 		})
 	_register_start_cluster(S_ALLY_B, int(GameData.TEAM_ALLY_B), ALLY_START_OFFSETS)
+	_register_start_cluster(S_ENEMY_B, int(GameData.TEAM_ENEMY_B), ENEMY_START_OFFSETS)
 	# One healing and one defensive special point, one near each side of the map.
 	var types := [GameData.SPECIAL_HEAL, GameData.SPECIAL_DEFENSE]
 	for si in range(SPECIAL_CENTERS.size()):
@@ -814,11 +823,13 @@ func _ensure_connectivity() -> void:
 	var root := S_ALLY
 	if in_bounds(ally_exit_cell) and is_walkable(ally_exit_cell, true):
 		root = ally_exit_cell
-	var targets: Array[Vector2i] = [S_ENEMY, S_ALLY_B]
+	var targets: Array[Vector2i] = [S_ENEMY, S_ALLY_B, S_ENEMY_B]
 	if in_bounds(enemy_exit_cell):
 		targets.append(enemy_exit_cell)
 	if in_bounds(ally_b_exit_cell):
 		targets.append(ally_b_exit_cell)
+	if in_bounds(enemy_b_exit_cell):
+		targets.append(enemy_b_exit_cell)
 	targets.append_array(CLUSTER_CENTERS)
 	targets.append_array(SPECIAL_CENTERS)
 	for cc in CLUSTER_CENTERS:
@@ -833,6 +844,9 @@ func _ensure_connectivity() -> void:
 	targets.append(S_ALLY_B + Vector2i(-2, 0))
 	targets.append(S_ALLY_B + Vector2i(2, -1))
 	targets.append(S_ALLY_B + Vector2i(0, 2))
+	targets.append(S_ENEMY_B + Vector2i(2, 0))
+	targets.append(S_ENEMY_B + Vector2i(-2, 1))
+	targets.append(S_ENEMY_B + Vector2i(0, -2))
 	targets.append_array(ramp_cells)
 	for target in targets:
 		if not in_bounds(target):
@@ -848,13 +862,15 @@ func _ensure_connectivity() -> void:
 			continue
 		_carve_l_path(root, hc)
 	# Final guarantee for all start points.
-	for target in [S_ENEMY, S_ALLY_B] + CLUSTER_CENTERS + SPECIAL_CENTERS:
+	for target in [S_ENEMY, S_ALLY_B, S_ENEMY_B] + CLUSTER_CENTERS + SPECIAL_CENTERS:
 		if not _reachable(S_ALLY, target):
 			_carve_l_path(root, target)
 	if in_bounds(enemy_exit_cell) and not _reachable(S_ALLY, enemy_exit_cell):
 		_carve_l_path(root, enemy_exit_cell)
 	if in_bounds(ally_b_exit_cell) and not _reachable(S_ALLY, ally_b_exit_cell):
 		_carve_l_path(root, ally_b_exit_cell)
+	if in_bounds(enemy_b_exit_cell) and not _reachable(S_ALLY, enemy_b_exit_cell):
+		_carve_l_path(root, enemy_b_exit_cell)
 
 func _reachable(start: Vector2i, goal: Vector2i) -> bool:
 	if start == goal:
@@ -955,7 +971,7 @@ func reachable_cells_from(start: Vector2i) -> PackedByteArray:
 
 func validate() -> bool:
 	var seen := reachable_cells_from(S_ALLY)
-	for target in [S_ENEMY, S_ALLY_B] + CLUSTER_CENTERS + SPECIAL_CENTERS:
+	for target in [S_ENEMY, S_ALLY_B, S_ENEMY_B] + CLUSTER_CENTERS + SPECIAL_CENTERS:
 		if seen[idx(target)] == 0:
 			return false
 	for rc in resource_cells:

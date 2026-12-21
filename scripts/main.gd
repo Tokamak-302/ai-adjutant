@@ -20,6 +20,9 @@ var camera_target: Vector3 = Vector3.ZERO
 var _selecting: bool = false
 var _select_start: Vector2 = Vector2.ZERO
 var _select_end: Vector2 = Vector2.ZERO
+var _middle_dragging: bool = false
+var _middle_drag_mouse: Vector2 = Vector2.ZERO
+var _middle_drag_target: Vector3 = Vector3.ZERO
 var _shot_menu: bool = false
 
 var _help_paused_game: bool = false
@@ -54,6 +57,8 @@ func _ready() -> void:
 	hud.help_toggled.connect(_on_help_toggled)
 	if hud.minimap != null:
 		hud.minimap.map_clicked.connect(_on_minimap_clicked)
+		hud.minimap.map_dragged.connect(_on_minimap_dragged)
+		hud.minimap.map_right_clicked.connect(_on_minimap_right_clicked)
 	if _should_auto_start():
 		_start_new_game(_seed_arg)
 		if _shot_fast_forward > 0.0:
@@ -214,6 +219,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		_handle_mouse_button(event as InputEventMouseButton)
 
 func _input(event: InputEvent) -> void:
+	if _middle_dragging:
+		if event is InputEventMouseMotion:
+			_update_middle_drag((event as InputEventMouseMotion).position)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseButton:
+			var middle_event: InputEventMouseButton = event as InputEventMouseButton
+			if middle_event.button_index == MOUSE_BUTTON_MIDDLE and not middle_event.pressed:
+				_middle_dragging = false
+				get_viewport().set_input_as_handled()
+				return
 	if not _selecting:
 		return
 	if event is InputEventMouseMotion:
@@ -293,6 +309,13 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 	if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
 		camera.size = clampf(camera.size * 1.10, CAMERA_MIN_SIZE, CAMERA_MAX_SIZE)
 		get_viewport().set_input_as_handled()
+		return
+	if event.button_index == MOUSE_BUTTON_MIDDLE:
+		if event.pressed:
+			_middle_dragging = true
+			_middle_drag_mouse = event.position
+			_middle_drag_target = camera_target
+			get_viewport().set_input_as_handled()
 		return
 	if not event.pressed:
 		return
@@ -424,7 +447,38 @@ func _on_minimap_clicked(world_pos: Vector3) -> void:
 	if pending_type != "":
 		_place_player_ping(pending_type, world_pos)
 		return
+	_jump_camera_to_world(world_pos)
+
+func _on_minimap_dragged(world_pos: Vector3) -> void:
+	if hud == null or game == null or hud.is_modal_open():
+		return
+	_jump_camera_to_world(world_pos)
+
+func _on_minimap_right_clicked(world_pos: Vector3) -> void:
+	if hud == null or game == null or hud.is_modal_open():
+		return
+	# A minimap right-click always jumps the camera; it deliberately does not
+	# cancel the currently selected ping.
+	_jump_camera_to_world(world_pos)
+
+func _jump_camera_to_world(world_pos: Vector3) -> void:
 	camera_target = Vector3(clampf(world_pos.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(world_pos.z, -CAMERA_BOUND, CAMERA_BOUND))
+	_apply_camera_transform()
+
+func _update_middle_drag(mouse_pos: Vector2) -> void:
+	if camera == null:
+		return
+	var delta: Vector2 = mouse_pos - _middle_drag_mouse
+	var view_height: float = maxf(get_viewport().get_visible_rect().size.y, 1.0)
+	var units_per_pixel: float = camera.size / view_height
+	var right: Vector3 = camera.global_transform.basis.x
+	right.y = 0.0
+	right = right.normalized()
+	var screen_up: Vector3 = -camera.global_transform.basis.z
+	screen_up.y = 0.0
+	screen_up = screen_up.normalized()
+	var target: Vector3 = _middle_drag_target + right * delta.x * units_per_pixel + screen_up * (-delta.y) * units_per_pixel
+	camera_target = Vector3(clampf(target.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(target.z, -CAMERA_BOUND, CAMERA_BOUND))
 	_apply_camera_transform()
 
 # ---------------------------------------------------------------------------

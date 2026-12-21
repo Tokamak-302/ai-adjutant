@@ -5,6 +5,7 @@ const TEAM_ALLY := 0
 const TEAM_ENEMY := 1
 const TEAM_NEUTRAL := 2
 const TEAM_ALLY_B := 3
+const TEAM_ENEMY_B := 4
 const UNIT_COLLISION_FACTOR := 1.2
 
 const UNIT_CAP := 60
@@ -141,6 +142,7 @@ const TEAM_COLORS := {
 	TEAM_ENEMY: Color(1.0, 0.30, 0.24),
 	TEAM_NEUTRAL: Color(0.62, 0.64, 0.58),
 	TEAM_ALLY_B: Color(0.16, 0.86, 0.68),
+	TEAM_ENEMY_B: Color(0.82, 0.40, 0.96),
 }
 
 const TEAM_NAMES := {
@@ -148,26 +150,32 @@ const TEAM_NAMES := {
 	TEAM_ENEMY: "黑棘城邦",
 	TEAM_NEUTRAL: "中立",
 	TEAM_ALLY_B: "青岚城邦",
+	TEAM_ENEMY_B: "紫星城邦",
 }
 
 static func is_allied_team(team_id: int) -> bool:
 	return team_id == TEAM_ALLY or team_id == TEAM_ALLY_B
 
+static func is_enemy_team(team_id: int) -> bool:
+	return team_id == TEAM_ENEMY or team_id == TEAM_ENEMY_B
+
 static func teams_allied(a: int, b: int) -> bool:
-	return a == b or (is_allied_team(a) and is_allied_team(b))
+	return a == b or (is_allied_team(a) and is_allied_team(b)) or (is_enemy_team(a) and is_enemy_team(b))
 
 static func allied_teams(team_id: int) -> Array[int]:
 	if is_allied_team(team_id):
 		return [TEAM_ALLY, TEAM_ALLY_B]
+	if is_enemy_team(team_id):
+		return [TEAM_ENEMY, TEAM_ENEMY_B]
 	return [team_id]
 
 static func enemy_teams(team_id: int) -> Array[int]:
 	if is_allied_team(team_id):
-		return [TEAM_ENEMY]
-	if team_id == TEAM_ENEMY:
+		return [TEAM_ENEMY, TEAM_ENEMY_B]
+	if is_enemy_team(team_id):
 		return [TEAM_ALLY, TEAM_ALLY_B]
 	if team_id == TEAM_NEUTRAL:
-		return [TEAM_ALLY, TEAM_ENEMY, TEAM_ALLY_B]
+		return [TEAM_ALLY, TEAM_ENEMY, TEAM_ALLY_B, TEAM_ENEMY_B]
 	return []
 
 const SPECIAL_HEAL := "heal"

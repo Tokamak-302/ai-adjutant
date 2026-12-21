@@ -3,10 +3,17 @@ extends Control
 ## A lightweight 2D minimap drawn from the same map data and live entity lists as the 3D game.
 
 signal map_clicked(world_pos: Vector3)
+signal map_dragged(world_pos: Vector3)
+signal map_right_clicked(world_pos: Vector3)
 
 const MAP_WORLD_SIZE := 160.0
 const HALF_WORLD := 80.0
 const MAP_ROTATION := -PI * 0.25
+const DRAG_THRESHOLD := 4.0
+
+var _left_down: bool = false
+var _drag_start: Vector2 = Vector2.ZERO
+var _drag_moved: bool = false
 
 var game: Game = null
 var terrain_texture: ImageTexture = null
@@ -20,7 +27,7 @@ var _fog_revision: int = -1
 func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	tooltip_text = "小地图：左键移动镜头；选择指令后左键落点"
+	tooltip_text = "小地图：左键拖动移动镜头；选择指令后左键落点；右键跳转镜头"
 	set_process(true)
 
 func bind_game(p_game: Game) -> void:
@@ -191,7 +198,7 @@ func _draw() -> void:
 			unit_color = Color(0.63, 0.64, 0.58)
 		var unit_pos: Vector2 = world_to_screen(unit.global_position)
 		var dot_radius: float = 1.7
-		if GameData.is_allied_team(unit.team) or unit.team == GameData.TEAM_ENEMY:
+		if unit.team != GameData.TEAM_NEUTRAL:
 			dot_radius = 2.1
 		draw_circle(unit_pos, dot_radius + 1.0, Color(0.02, 0.03, 0.04, 0.75))
 		draw_circle(unit_pos, dot_radius, unit_color)
@@ -235,8 +242,28 @@ func _draw() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mouse_event: InputEventMouseButton = event
-		if mouse_event.button_index == MOUSE_BUTTON_LEFT and mouse_event.pressed:
+		if mouse_event.button_index == MOUSE_BUTTON_LEFT:
+			_update_map_rect()
+			if mouse_event.pressed:
+				if Geometry2D.is_point_in_polygon(mouse_event.position, _map_polygon()):
+					_left_down = true
+					_drag_start = mouse_event.position
+					_drag_moved = false
+					accept_event()
+			elif _left_down:
+				_left_down = false
+				accept_event()
+				if not _drag_moved and Geometry2D.is_point_in_polygon(mouse_event.position, _map_polygon()):
+					map_clicked.emit(screen_to_world(mouse_event.position))
+		elif mouse_event.button_index == MOUSE_BUTTON_RIGHT and mouse_event.pressed:
 			_update_map_rect()
 			if Geometry2D.is_point_in_polygon(mouse_event.position, _map_polygon()):
-				map_clicked.emit(screen_to_world(mouse_event.position))
+				map_right_clicked.emit(screen_to_world(mouse_event.position))
 				accept_event()
+	elif event is InputEventMouseMotion and _left_down:
+		var motion: InputEventMouseMotion = event
+		if motion.position.distance_to(_drag_start) >= DRAG_THRESHOLD:
+			_drag_moved = true
+		if _drag_moved:
+			map_dragged.emit(screen_to_world(motion.position))
+			accept_event()

@@ -1,5 +1,6 @@
 class_name AICommander
 extends RefCounted
+const VoiceLines = preload("res://scripts/voice_lines.gd")
 ## The single balanced AI commander (team 0).
 ## It never receives direct unit control from the player: it only receives pings and decides
 ## everything else itself. All unit/building orders go through Game's public API. The class is
@@ -48,6 +49,10 @@ const REGROUP_COOLDOWN := 10.0
 const SELF_MARKER_ID := 1000000
 const TRANSCRIPT_MAX := 30
 const PING_HISTORY_MAX := 40
+## A committed attack squad announces a heavy-loss line once per operation when
+## at least half of its peak strength is gone (and its peak reached 4 units).
+const HEAVY_LOSS_SURVIVOR_RATIO := 0.5
+const HEAVY_LOSS_MIN_PEAK := 4
 
 const BARRACK_BUILD_ORDER: Array[String] = ["ranged", "melee", "scout", "air", "support", "siege"]
 
@@ -127,6 +132,9 @@ var _retreat_ping_id: int = 0
 var _regroup_point: Vector3 = Vector3.ZERO
 var _regroup_until: float = -1.0
 var _regroup_cooldown_until: float = 0.0
+var _squad_peak_size: int = 0
+var _heavy_loss_spoken: bool = false
+var _speech_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 # --- Scouting -------------------------------------------------------------
 var scout_unit_id: int = 0
@@ -162,6 +170,9 @@ func setup(p_game: Node, p_team: int) -> void:
 	map_data = game.map_data
 	sim_time = float(game.sim_time)
 	_init_personality()
+	# Keep random voice-line choices deterministic per commander without
+	# touching the game's map RNG.
+	_speech_rng.seed = 20261222 + team * 7919
 
 func _init_personality() -> void:
 	var ratios: Dictionary = GameData.UNIT_RATIO.duplicate(true)
@@ -2015,6 +2026,7 @@ func _on_attack_ping_accepted(ping: Dictionary) -> void:
 		squad_state = "attacking"
 		squad_all_in = type == "all_in"
 		_squad_departed = false
+		_reset_squad_loss_tracking(squad_ids.size())
 	else:
 		if type == "all_in":
 			squad_all_in = true
@@ -2054,6 +2066,7 @@ func _on_retreat_ping_accepted(ping: Dictionary) -> void:
 	squad_manual = true
 	squad_all_in = false
 	_squad_departed = false
+	_reset_squad_loss_tracking(0)
 	_squad_retreat_point = ping["pos"]
 	_retreat_ping_id = int(ping["id"])
 	_regroup_until = -1.0
@@ -2076,6 +2089,7 @@ func _end_squad() -> void:
 	_squad_retreat_point = Vector3.ZERO
 	_retreat_ping_id = 0
 	_regroup_until = -1.0
+	_reset_squad_loss_tracking(0)
 
 func _cancel_auto_squad(reason: String) -> void:
 	if squad_state != "attacking" or squad_manual:
@@ -2100,7 +2114,29 @@ func _begin_auto_attack(target: Vector3) -> bool:
 	squad_target = target
 	_squad_departed = false
 	_regroup_until = -1.0
+	_reset_squad_loss_tracking(squad_ids.size())
 	return true
+
+func _reset_squad_loss_tracking(peak: int) -> void:
+	_squad_peak_size = peak
+	_heavy_loss_spoken = false
+
+func _check_heavy_loss(alive_count: int) -> void:
+	if squad_state != "attacking":
+		return
+	_squad_peak_size = maxi(_squad_peak_size, alive_count)
+	if _heavy_loss_spoken or _squad_peak_size < HEAVY_LOSS_MIN_PEAK:
+		return
+	# Trigger when at least half of the operation's peak strength has been lost
+	# while at least one attacker is still alive (a full wipe has its own line).
+	if float(alive_count) > float(_squad_peak_size) * HEAVY_LOSS_SURVIVOR_RATIO:
+		return
+	_heavy_loss_spoken = true
+	var lines: Array[String] = VoiceLines.heavy_loss_lines()
+	if lines.is_empty():
+		return
+	var line: String = lines[_speech_rng.randi_range(0, lines.size() - 1)]
+	_announce(line, "warning", "speech")
 
 func _update_squad() -> void:
 	if squad_state == "idle":
@@ -2133,6 +2169,7 @@ func _update_squad() -> void:
 	squad_ids = alive_ids
 	if squad_state != "attacking":
 		return
+	_check_heavy_loss(alive.size())
 	var mode: String = String(current_goal.get("mode", ""))
 	var defense_priority: bool = false
 	if base_threat and squad_manual:
@@ -2357,15 +2394,20 @@ func _enemies_near(pos: Vector3, radius: float) -> int:
 
 # --- Voice / transcript ----------------------------------------------------
 
-func _announce(text: String, mood: String, kind: String) -> void:
+func _announce(text: String, mood: String, kind: String, speech_text: String = "") -> void:
 	if kind == "speech" and not game.visual_enabled:
 		# Headless tests still get useful transcripts without spamming.
 		pass
-	var entry: Dictionary = {"time": sim_time, "text": text, "mood": mood, "kind": kind, "team": team}
+	# UI subtitles/transcripts keep the full sentence; the voice clips are keyed
+	# by the shorter spoken sentence from the catalog unless explicitly overridden.
+	var spoken: String = speech_text
+	if spoken == "":
+		spoken = VoiceLines.speech_for(text)
+	var entry: Dictionary = {"time": sim_time, "text": text, "speech": spoken, "mood": mood, "kind": kind, "team": team}
 	transcript.append(entry)
 	if transcript.size() > TRANSCRIPT_MAX:
 		transcript.pop_front()
-	ai_event.emit(kind, {"text": text, "mood": mood, "time": sim_time, "team": team})
+	ai_event.emit(kind, {"text": text, "speech": spoken, "mood": mood, "time": sim_time, "team": team})
 	if game != null:
 		game.add_log(text)
 

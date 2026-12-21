@@ -2,6 +2,8 @@
 ## Tests for AI personality parameterization, per-AI voice wiring and hidden enemy intent markers.
 ## Usage: Godot --headless --path . --script tests/test_personality.gd
 
+const VoiceLines = preload("res://scripts/voice_lines.gd")
+
 var total: int = 0
 var failures: int = 0
 
@@ -108,7 +110,9 @@ func _run() -> void:
 	_check(not hud.is_personality_open(), "personality panel closes")
 
 	# Voice clips exist for both allied voices and are distinct streams.
-	var voice_text := "收到，进攻编队开始进攻这里！"
+	var ui_voice_text := "收到，进攻编队开始进攻这里！"
+	var voice_text: String = VoiceLines.speech_for(ui_voice_text)
+	_check(voice_text != ui_voice_text, "spoken text is shorter than the UI transcript")
 	var path0: String = hud._voice_clip_path(0, voice_text)
 	var path3: String = hud._voice_clip_path(3, voice_text)
 	_check(path0 != "" and path3 != "" and path0 != path3, "allied teams map to different voice clip files")

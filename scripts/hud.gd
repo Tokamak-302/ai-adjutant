@@ -12,6 +12,10 @@ signal command_target_changed(target_team: int)
 
 const FONT_PATH := "res://assets/fonts/NotoSansSC-Regular.otf"
 const RTS_OVERLAY_SCRIPT := preload("res://scripts/rts_overlay.gd")
+const VoiceLines = preload("res://scripts/voice_lines.gd")
+## All AI voice clips play 20% faster than before via pitch_scale; team and mood
+## factors still apply on top of this so timbres remain distinct.
+const VOICE_SPEED_MULTIPLIER := 1.2
 
 const C_BG := Color(0.055, 0.070, 0.095, 0.94)
 const C_PANEL := Color(0.075, 0.100, 0.135, 0.93)
@@ -1190,8 +1194,9 @@ func _intro_dialogue() -> void:
 		return
 	if subtitle_speaker != null:
 		subtitle_speaker.text = "AI 副官"
-	show_subtitle("AI 副官已就位。你只给意图，运营、造兵和微操交给我。", "confident")
-	_speak("AI 副官已就位。你只给意图，运营、造兵和微操交给我。", "confident", 0)
+	var intro_ui: String = "AI 副官已就位。你只给意图，运营、造兵和微操交给我。"
+	show_subtitle(intro_ui, "confident")
+	_speak(VoiceLines.speech_for(intro_ui), "confident", 0)
 
 func _process(delta: float) -> void:
 	if _voice_probe_pending:
@@ -1554,12 +1559,21 @@ func show_subtitle(text: String, mood: String = "neutral") -> void:
 func _on_ai_event(kind: String, payload: Dictionary, source_team: int) -> void:
 	if kind != "speech" and kind != "warning":
 		return
-	var text: String = String(payload.get("text", ""))
+	var ui_text: String = String(payload.get("text", ""))
 	var mood: String = String(payload.get("mood", "neutral"))
 	if subtitle_speaker != null:
 		subtitle_speaker.text = GameData.team_name(source_team)
-	show_subtitle(text, mood)
-	_speak(text, mood, source_team)
+	show_subtitle(ui_text, mood)
+	_speak(_voice_text_for(payload), mood, source_team)
+
+func _voice_text_for(payload: Dictionary) -> String:
+	var ui_text: String = String(payload.get("text", ""))
+	var speech_text: String = String(payload.get("speech", ""))
+	if speech_text == "":
+		# Older/plain events still speak the short catalog sentence when one
+		# exists for the UI text.
+		speech_text = VoiceLines.speech_for(ui_text)
+	return speech_text
 
 func _detect_voice() -> void:
 	_voice_id = ""
@@ -1713,7 +1727,7 @@ func _voice_pitch_for(team_id: int, mood: String) -> float:
 			mood_factor = 0.92
 		"happy":
 			mood_factor = 1.03
-	return clampf(base * mood_factor, 0.7, 1.4)
+	return clampf(base * mood_factor * VOICE_SPEED_MULTIPLIER, 0.7, 1.7)
 
 func _play_next_voice() -> void:
 	if _voice_queue_playing or _voice_queue.is_empty() or _voice_player == null:

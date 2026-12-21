@@ -15,8 +15,22 @@ const S_ENEMY := Vector2i(33, 6)
 const S_ALLY_B := Vector2i(33, 33)
 const S_ENEMY_B := Vector2i(6, 6)
 const BASE_STARTS: Array[Vector2i] = [S_ALLY, S_ENEMY, S_ALLY_B, S_ENEMY_B]
-const ALLY_START_OFFSETS: Array[Vector2i] = [Vector2i(-2, 0), Vector2i(2, -1), Vector2i(0, 2)]
-const ENEMY_START_OFFSETS: Array[Vector2i] = [Vector2i(2, 0), Vector2i(-2, 1), Vector2i(0, -2)]
+# Every registered start cluster gets five veins. The offsets stay clear of the
+# 2x2 HQ footprint.
+const ALLY_START_OFFSETS: Array[Vector2i] = [
+	Vector2i(-2, 0), Vector2i(2, -1), Vector2i(0, 2), Vector2i(-1, -2), Vector2i(1, 2),
+]
+const ENEMY_START_OFFSETS: Array[Vector2i] = [
+	Vector2i(2, 0), Vector2i(-2, 1), Vector2i(0, -2), Vector2i(1, 2), Vector2i(-1, -2),
+]
+# Candidate cells for neutral expansion clusters. Each cluster deterministically
+# picks 2-4 of these from the map seed.
+const NEUTRAL_VEIN_OFFSETS: Array[Vector2i] = [
+	Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1),
+	Vector2i(0, 1), Vector2i(-2, 0), Vector2i(2, 0),
+]
+const NEUTRAL_VEIN_MIN := 2
+const NEUTRAL_VEIN_MAX := 4
 const BASE_PLATEAU_RADIUS := 7
 
 const CLUSTER_CENTERS: Array[Vector2i] = [
@@ -594,16 +608,20 @@ func _build_reservations() -> void:
 	for c in SPECIAL_CENTERS:
 		_clear_circle(c, 5, false)
 	for base in BASE_STARTS:
-		var offsets: Array = ENEMY_START_OFFSETS if base == S_ENEMY or base == S_ENEMY_B else ALLY_START_OFFSETS
-		for off in offsets:
+		for off in _start_vein_offsets(base):
 			var rc: Vector2i = base + off
 			if in_bounds(rc):
 				_clear_circle(rc, 1, false)
 	for c in CLUSTER_CENTERS:
-		for off in [Vector2i(-1, 0), Vector2i(1, 0)]:
+		for off in NEUTRAL_VEIN_OFFSETS:
 			var rc: Vector2i = c + off
 			if in_bounds(rc):
 				_clear_circle(rc, 1, false)
+
+func _start_vein_offsets(base: Vector2i) -> Array[Vector2i]:
+	# Generic across BASE_STARTS: a new fourth base defaults to the five-vein
+	# allied pattern without touching cluster registration order.
+	return ENEMY_START_OFFSETS if base == S_ENEMY or base == S_ENEMY_B else ALLY_START_OFFSETS
 
 func _clear_circle(center: Vector2i, radius: int, only_reserved: bool) -> void:
 	for y in range(center.y - radius, center.y + radius + 1):
@@ -773,11 +791,22 @@ func _register_points() -> void:
 	# neutral clusters so existing neutral cluster indices stay stable.
 	_register_start_cluster(S_ALLY, int(GameData.TEAM_ALLY), ALLY_START_OFFSETS)
 	_register_start_cluster(S_ENEMY, int(GameData.TEAM_ENEMY), ENEMY_START_OFFSETS)
-	# Four neutral clusters; the two far-side clusters are guarded.
+	# Four neutral clusters; the two far-side clusters are guarded. Vein count
+	# and cells are deterministic from the map seed and this cluster's index.
 	for ci in range(CLUSTER_CENTERS.size()):
 		var center := CLUSTER_CENTERS[ci]
+		var offsets: Array = NEUTRAL_VEIN_OFFSETS.duplicate()
+		var vein_rng := RandomNumberGenerator.new()
+		vein_rng.seed = seed_value + 7919 * (ci + 1) + 104729
+		var vein_count: int = vein_rng.randi_range(NEUTRAL_VEIN_MIN, NEUTRAL_VEIN_MAX)
+		for i in range(offsets.size() - 1, 0, -1):
+			var j: int = vein_rng.randi_range(0, i)
+			var tmp: Vector2i = offsets[i]
+			offsets[i] = offsets[j]
+			offsets[j] = tmp
 		var cells_list: Array[Vector2i] = []
-		for off in [Vector2i(-1, 0), Vector2i(1, 0)]:
+		for k in range(vein_count):
+			var off: Vector2i = offsets[k]
 			var c: Vector2i = center + off
 			cells_list.append(c)
 			resource_cells.append(c)
@@ -832,21 +861,9 @@ func _ensure_connectivity() -> void:
 		targets.append(enemy_b_exit_cell)
 	targets.append_array(CLUSTER_CENTERS)
 	targets.append_array(SPECIAL_CENTERS)
-	for cc in CLUSTER_CENTERS:
-		targets.append(cc + Vector2i(-1, 0))
-		targets.append(cc + Vector2i(1, 0))
-	targets.append(S_ALLY + Vector2i(-2, 0))
-	targets.append(S_ALLY + Vector2i(2, -1))
-	targets.append(S_ALLY + Vector2i(0, 2))
-	targets.append(S_ENEMY + Vector2i(2, 0))
-	targets.append(S_ENEMY + Vector2i(-2, 1))
-	targets.append(S_ENEMY + Vector2i(0, -2))
-	targets.append(S_ALLY_B + Vector2i(-2, 0))
-	targets.append(S_ALLY_B + Vector2i(2, -1))
-	targets.append(S_ALLY_B + Vector2i(0, 2))
-	targets.append(S_ENEMY_B + Vector2i(2, 0))
-	targets.append(S_ENEMY_B + Vector2i(-2, 1))
-	targets.append(S_ENEMY_B + Vector2i(0, -2))
+	# Every generated vein (start and neutral) must be reachable, so new start
+	# bases or random expansion vein counts need no hardcoded target list here.
+	targets.append_array(resource_cells)
 	targets.append_array(ramp_cells)
 	for target in targets:
 		if not in_bounds(target):

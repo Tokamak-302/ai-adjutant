@@ -20,6 +20,13 @@ const UNIT_VISION_BONUS := 1.5
 const HQ_VISION_RADIUS := 20.0
 const BUILDING_VISION_RADIUS := 18.0
 const START_RESOURCES := 400.0
+# Vein economy: one worker on a vein raises that vein's absorption by 25%.
+# A start HQ used to hold 3 veins at 3.75/s = 11.25/s. Start clusters now hold
+# 5 veins, so each vein's base income is scaled to 60% (2.25/s) to keep the
+# opening main income at exactly 11.25/s.
+const RESOURCE_BASE_INCOME := 2.25
+const RESOURCE_WORKER_BONUS := 0.25
+const WORKER_TYPE := "worker"
 const FIRST_WAVE_TIME := 180.0
 const WAVE_INTERVAL := 120.0
 const ATTACK_POWER_RATIO := 1.2
@@ -94,6 +101,16 @@ const UNITS := {
 		"cost": 140.0, "train_time": 20.0, "speed": 4.8,
 		"vision": 21.0, "aggro": 9.0, "radius": 1.15,
 		"flying": true, "can_attack_air": true, "projectile": "bolt", "splash": 0.0,
+	},
+	# Non-combat economy unit. Kept out of UNIT_ORDER/UNIT_RATIO so army size,
+	# power, squads and target selection never treat workers as combat forces.
+	"worker": {
+		"name": "矿脉工人", "short": "工人", "role": "派驻矿脉 · 吸收效率 +25%",
+		"hp": 150.0, "damage": 0.0, "interval": 1.0, "range": 0.0,
+		"cost": 37.5, "train_time": 12.0, "speed": 3.8,
+		"vision": 15.0, "aggro": 0.0, "radius": 0.9,
+		"flying": false, "can_attack_air": false, "projectile": "", "splash": 0.0,
+		"worker": true,
 	},
 }
 
@@ -193,6 +210,9 @@ static func unit_stats(unit_type: String) -> Dictionary:
 
 static func unit_cost(unit_type: String) -> float:
 	return float(UNITS.get(unit_type, {}).get("cost", 0.0))
+
+static func is_worker_type(unit_type: String) -> bool:
+	return unit_type == WORKER_TYPE
 
 static func team_color(team: int) -> Color:
 	return TEAM_COLORS.get(team, Color(0.8, 0.8, 0.8))

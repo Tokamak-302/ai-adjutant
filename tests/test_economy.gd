@@ -8,7 +8,7 @@ func _init() -> void:
 func _run() -> void:
 	await process_frame
 	var args: PackedStringArray = OS.get_cmdline_user_args()
-	var income: float = float(args[0]) if args.size() > 0 else 3.75
+	var income: float = float(args[0]) if args.size() > 0 else 2.25
 	var steps: int = int(args[1]) if args.size() > 1 else 7200
 	var map_seed: int = int(args[2]) if args.size() > 2 else 42
 	var mode: String = args[3] if args.size() > 3 else ""

@@ -54,6 +54,7 @@ const BARRACK_BUILD_ORDER: Array[String] = ["ranged", "melee", "scout", "air", "
 var game: Node = null
 var team: int = 0
 var enemy_team: int = 1
+var enemy_teams: Array[int] = [1]
 var map_data: MapData = null
 var sim_time: float = 0.0
 
@@ -154,9 +155,14 @@ var result: String = ""
 func setup(p_game: Node, p_team: int) -> void:
 	game = p_game
 	team = p_team
-	enemy_team = GameData.TEAM_ENEMY if team == GameData.TEAM_ALLY else GameData.TEAM_ALLY
+	enemy_teams = GameData.enemy_teams(team)
+	enemy_team = enemy_teams[0] if not enemy_teams.is_empty() else -1
+	next_ping_id = team * 100000 + 1
 	map_data = game.map_data
 	sim_time = float(game.sim_time)
+
+func _is_enemy_team(team_id: int) -> bool:
+	return enemy_teams.has(team_id)
 
 func initialize() -> void:
 	sim_time = float(game.sim_time)
@@ -203,7 +209,9 @@ func on_building_complete(_building: Building) -> void:
 	_orders_dirty = true
 
 func on_hq_upgraded(hq: Building) -> void:
-	game.add_log("银溪城邦总部升级到 Lv.%d" % (hq.upgrade_level + 1))
+	if not GameData.teams_allied(hq.team, team):
+		return
+	game.add_log("%s总部升级到 Lv.%d" % [GameData.team_name(hq.team), hq.upgrade_level + 1])
 
 func on_wave_started(wave_number: int, _spawned_units: Array) -> void:
 	# Waves march toward our base. Hold the defensive line until they have broken
@@ -232,16 +240,17 @@ func _init_knowledge() -> void:
 	enemy_power_estimate = 0.0
 	enemy_power_known = false
 	enemy_power_last_seen = -999.0
-	for ci in range(2):
-		if ci >= map_data.clusters.size():
-			continue
+	for ci in range(map_data.clusters.size()):
 		var cluster: Dictionary = map_data.clusters[ci]
 		var start_team: int = int(cluster.get("start_team", -1))
+		if start_team < 0:
+			continue
 		known_clusters[ci] = {
 			"index": ci,
 			"center_cell": cluster["center"],
 			"center": map_data.cell_to_world(cluster["center"], true),
 			"owner": start_team,
+			"start_team": start_team,
 			"guarded": false,
 			"guard_count": 0,
 			"last_seen": sim_time,
@@ -269,7 +278,7 @@ func _update_knowledge() -> void:
 func _scan_enemy_units(seers: Array[Dictionary]) -> void:
 	for u in game.units:
 		var unit: Unit = u
-		if not unit.alive or unit.team != enemy_team:
+		if not unit.alive or not _is_enemy_team(unit.team):
 			continue
 		if not _observed(seers, unit.get_horizontal_position(), unit.radius):
 			continue
@@ -294,7 +303,7 @@ func _scan_enemy_units(seers: Array[Dictionary]) -> void:
 func _scan_enemy_buildings(seers: Array[Dictionary]) -> void:
 	for b in game.buildings:
 		var building: Building = b
-		if not building.alive or building.team != enemy_team:
+		if not building.alive or not _is_enemy_team(building.team):
 			continue
 		if not _observed(seers, building.global_position, building.radius):
 			continue
@@ -409,20 +418,17 @@ func _observe_landmarks(seers: Array[Dictionary]) -> void:
 		var center: Vector3 = map_data.cell_to_world(center_cell, true)
 		if not _observed(seers, center, 3.5):
 			continue
-		if ci == 1:
+		var start_team: int = int(cluster.get("start_team", -1))
+		if _is_enemy_team(start_team):
 			_enemy_base_observed_at = sim_time
 			enemy_recon_time = sim_time
-		if ci >= 2:
-			scouted_clusters[ci] = true
+		scouted_clusters[ci] = true
 		var owner: int = -1
 		var nodes: Array = game.cluster_nodes.get(ci, [])
 		for n in nodes:
 			var node: ResourceNode = n
-			if node.team == team:
-				owner = team
-				break
-			if node.team == enemy_team:
-				owner = enemy_team
+			if node.team >= 0 and node.team != GameData.TEAM_NEUTRAL:
+				owner = node.team
 				break
 		var guard_count: int = 0
 		for u in game.units:
@@ -440,6 +446,7 @@ func _observe_landmarks(seers: Array[Dictionary]) -> void:
 			"center_cell": center_cell,
 			"center": center,
 			"owner": owner,
+			"start_team": start_team,
 			"guarded": guard_count > 0,
 			"guard_count": guard_count,
 			"last_seen": sim_time,
@@ -894,7 +901,7 @@ func _place_barracks(unit_type: String, site: Vector2i, ping_id: int) -> Buildin
 	if built == null:
 		return null
 	spent_production += cost
-	game.add_log("银溪城邦开始建造%s兵营" % GameData.unit_label(unit_type))
+	game.add_log("%s开始建造%s兵营" % [GameData.team_name(team), GameData.unit_label(unit_type)])
 	if ping_id != 0 and pings_by_id.has(ping_id):
 		var ping: Dictionary = pings_by_id[ping_id]
 		ping["building_id"] = built.get_instance_id()
@@ -912,7 +919,7 @@ func _place_tower(site: Vector2i) -> Building:
 	if built == null:
 		return null
 	spent_defense += cost
-	game.add_log("银溪城邦开始建造防御塔")
+	game.add_log("%s开始建造防御塔" % GameData.team_name(team))
 	return built
 
 func _place_hq(site: Vector2i, ping_id: int) -> Building:
@@ -925,7 +932,7 @@ func _place_hq(site: Vector2i, ping_id: int) -> Building:
 	if built == null:
 		return null
 	spent_economy += cost
-	game.add_log("银溪城邦开始扩张新总部")
+	game.add_log("%s开始扩张新总部" % GameData.team_name(team))
 	if ping_id != 0 and pings_by_id.has(ping_id):
 		var ping: Dictionary = pings_by_id[ping_id]
 		ping["building_id"] = built.get_instance_id()
@@ -1186,9 +1193,10 @@ func _choose_scout_target() -> Dictionary:
 	var best_distance: float = INF
 	# Unknown resource clusters.
 	for ci in range(map_data.clusters.size()):
-		if ci < 2 or scouted_clusters.has(ci):
+		var scout_cluster: Dictionary = map_data.clusters[ci]
+		if int(scout_cluster.get("start_team", -1)) >= 0 or scouted_clusters.has(ci):
 			continue
-		var center: Vector3 = map_data.cell_to_world(map_data.clusters[ci]["center"], true)
+		var center: Vector3 = map_data.cell_to_world(scout_cluster["center"], true)
 		var distance: float = _dist_xz(own_base, center)
 		if distance < best_distance:
 			best_distance = distance
@@ -1244,6 +1252,7 @@ func receive_ping(type: String, pos: Vector3, automatic: bool = false) -> Dictio
 		"marker": true,
 		"marker_remove_at": -1.0,
 		"marker_visible": true,
+		"team": team,
 		"barracks_type": "",
 		"cluster_index": -1,
 		"building_id": 0,
@@ -1427,9 +1436,9 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 			if _dist_xz(center, pos) > EXPAND_CLUSTER_RADIUS:
 				return {"ok": false, "reason": "离资源点太远，总部吸不到资源"}
 			var owner_value: int = int(known_clusters[ci].get("owner", -1)) if known_here else int(map_data.clusters[ci].get("start_team", -1))
-			if owner_value == team or _own_hq_near(center, 24.0):
+			if GameData.teams_allied(owner_value, team) or _own_hq_near(center, 24.0):
 				return {"ok": false, "reason": "那里已经是我们的地盘了"}
-			if owner_value == enemy_team:
+			if _is_enemy_team(owner_value):
 				return {"ok": false, "reason": "那里还在敌方控制下，先打下来再说"}
 			if _find_expansion_site(ci).x < 0:
 				return {"ok": false, "reason": "那里没有能放下总部的空地"}
@@ -1736,9 +1745,8 @@ func _special_goal_index() -> int:
 	for si in known_specials.keys():
 		var index: int = int(si)
 		var known: Dictionary = known_specials[index]
-		if int(known.get("owner", -1)) == enemy_team:
-			continue
-		if int(known.get("owner", -1)) == team:
+		var special_owner: int = int(known.get("owner", -1))
+		if _is_enemy_team(special_owner) or GameData.teams_allied(special_owner, team):
 			continue
 		var position: Vector3 = known["pos"]
 		var distance: float = _dist_xz(own_base, position)
@@ -2203,8 +2211,25 @@ func _path_distance(from: Vector3, to: Vector3) -> float:
 	return map_data.path_length(path)
 
 func _known_enemy_base() -> Vector3:
-	if known_clusters.has(1):
-		return known_clusters[1]["center"]
+	var own_base: Vector3 = game.get_primary_hq_position(team)
+	var best_pos: Vector3 = Vector3.ZERO
+	var best_distance: float = INF
+	for ci in known_clusters.keys():
+		var info: Dictionary = known_clusters[ci]
+		var start_team: int = int(info.get("start_team", -1))
+		if not _is_enemy_team(start_team):
+			continue
+		if game.get_team_hqs(start_team).is_empty():
+			continue
+		var center: Vector3 = map_data.cell_to_world(info["center_cell"], true)
+		var distance: float = _dist_xz(own_base, center)
+		if distance < best_distance:
+			best_distance = distance
+			best_pos = center
+	if best_distance < INF:
+		return best_pos
+	if team == GameData.TEAM_ENEMY:
+		return map_data.cell_to_world(map_data.S_ALLY, true)
 	return map_data.cell_to_world(map_data.S_ENEMY, true)
 
 func _base_front() -> Vector3:
@@ -2234,11 +2259,11 @@ func _enemies_near(pos: Vector3, radius: float) -> int:
 	var count: int = 0
 	for u in game.units:
 		var unit: Unit = u
-		if unit.alive and unit.team != team and unit.team != 2 and _dist_xz(unit.get_horizontal_position(), pos) <= radius:
+		if unit.alive and _is_enemy_team(unit.team) and _dist_xz(unit.get_horizontal_position(), pos) <= radius:
 			count += 1
 	for b in game.buildings:
 		var building: Building = b
-		if building.alive and building.team != team and building.team != 2 and _dist_xz(building.global_position, pos) <= radius + building.radius:
+		if building.alive and _is_enemy_team(building.team) and _dist_xz(building.global_position, pos) <= radius + building.radius:
 			count += 1
 	return count
 

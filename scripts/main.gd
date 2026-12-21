@@ -156,7 +156,7 @@ func _start_new_game(seed_value: int = -1) -> void:
 	var new_game: Game = Game.new()
 	new_game.name = "Game"
 	add_child(new_game)
-	new_game.start(actual_seed, true)
+	new_game.start(actual_seed, true, true)
 	game = new_game
 	_help_paused_game = false
 	_reset_camera()
@@ -330,18 +330,21 @@ func _place_player_ping(ping_type: String, requested_pos: Vector3) -> void:
 	if not game.map_data.in_bounds(cell):
 		hud.show_notice("目标点在战场地图之外", Color(1.0, 0.36, 0.32), 2.5)
 		return
-	var result: Dictionary = game.player_ping(ping_type, pos)
+	var target_team: int = -1
+	if hud != null:
+		target_team = hud.get_command_target_team()
+	var result: Dictionary = game.player_ping(ping_type, pos, target_team)
 	if bool(result.get("ok", false)):
 		hud.clear_pending_ping()
 	else:
 		hud.show_notice("指令发布失败，请稍后再试", Color(1.0, 0.36, 0.32), 2.5)
 
 func _try_cancel_ping_at(ground_pos: Vector3) -> bool:
-	if ground_pos.x > 1.0e8 or game == null or game.ai == null:
+	if ground_pos.x > 1.0e8 or game == null:
 		return false
 	var best_id: int = 0
 	var best_distance: float = 9.0 * (camera.size / CAMERA_DEFAULT_SIZE)
-	for ping in game.ai.get_ping_list():
+	for ping in game.get_friendly_pings():
 		var status: String = String(ping.get("status", ""))
 		if status != "pending" and status != "accepted":
 			continue
@@ -359,7 +362,10 @@ func _try_cancel_ping_at(ground_pos: Vector3) -> bool:
 func _focus_ally_base() -> void:
 	if game == null:
 		return
-	var pos: Vector3 = game.get_primary_hq_position(0)
+	var focus_team: int = GameData.TEAM_ALLY
+	if hud != null and hud.get_command_target_team() >= 0:
+		focus_team = hud.get_command_target_team()
+	var pos: Vector3 = game.get_primary_hq_position(focus_team)
 	camera_target = Vector3(clampf(pos.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(pos.z, -CAMERA_BOUND, CAMERA_BOUND))
 	_apply_camera_transform()
 

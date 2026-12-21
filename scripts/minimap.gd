@@ -191,7 +191,7 @@ func _draw() -> void:
 			unit_color = Color(0.63, 0.64, 0.58)
 		var unit_pos: Vector2 = world_to_screen(unit.global_position)
 		var dot_radius: float = 1.7
-		if unit.team == 0 or unit.team == 1:
+		if GameData.is_allied_team(unit.team) or unit.team == GameData.TEAM_ENEMY:
 			dot_radius = 2.1
 		draw_circle(unit_pos, dot_radius + 1.0, Color(0.02, 0.03, 0.04, 0.75))
 		draw_circle(unit_pos, dot_radius, unit_color)
@@ -204,26 +204,24 @@ func _draw() -> void:
 		draw_texture_rect(fog_texture, Rect2(Vector2(-fog_side, -fog_side) * 0.5, Vector2(fog_side, fog_side)), false)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	# Ping rings.
-	if game.ai != null:
-		var pings: Array[Dictionary] = game.ai.get_ping_list()
-		for ping in pings:
-			var ping_status: String = String(ping.get("status", ""))
-			if ping_status != "pending" and ping_status != "accepted" and ping_status != "rejected":
-				continue
-			# A beacon disappears when its world marker has been removed, not only when
-			# the command is cancelled. Pending markers are created with a ring, so a
-			# missing marker means the beacon is already gone and should not linger.
-			if not bool(ping.get("marker", false)):
-				continue
-			var ping_color: Color = Color(1.0, 1.0, 1.0, 0.95)
-			if ping_status == "accepted":
-				ping_color = Color(0.35, 1.0, 0.45, 0.95)
-			elif ping_status == "rejected":
-				ping_color = Color(1.0, 0.25, 0.22, 0.95)
-			var ping_pos: Vector2 = world_to_screen(ping.get("pos", Vector3.ZERO))
-			draw_arc(ping_pos, 5.5, 0.0, TAU, 20, ping_color, 1.6, true)
-			draw_circle(ping_pos, 1.3, ping_color)
+	# Ping rings from every friendly AI.
+	for ping in game.get_friendly_pings():
+		var ping_status: String = String(ping.get("status", ""))
+		if ping_status != "pending" and ping_status != "accepted" and ping_status != "rejected":
+			continue
+		# A beacon disappears when its world marker has been removed, not only when
+		# the command is cancelled. Pending markers are created with a ring, so a
+		# missing marker means the beacon is already gone and should not linger.
+		if not bool(ping.get("marker", false)):
+			continue
+		var ping_color: Color = Color(1.0, 1.0, 1.0, 0.95)
+		if ping_status == "accepted":
+			ping_color = Color(0.35, 1.0, 0.45, 0.95)
+		elif ping_status == "rejected":
+			ping_color = Color(1.0, 0.25, 0.22, 0.95)
+		var ping_pos: Vector2 = world_to_screen(ping.get("pos", Vector3.ZERO))
+		draw_arc(ping_pos, 5.5, 0.0, TAU, 20, ping_color, 1.6, true)
+		draw_circle(ping_pos, 1.3, ping_color)
 
 	if camera_polygon.size() >= 3:
 		var closed: PackedVector2Array = PackedVector2Array(camera_polygon)

@@ -62,7 +62,7 @@ func _run() -> void:
 	for i in range(12):
 		game2.step_sim(Game.FIXED_DT)
 	var gap: float = Vector2(u1.global_position.x - u2.global_position.x, u1.global_position.z - u2.global_position.z).length()
-	var min_gap: float = u1.radius + u2.radius
+	var min_gap: float = (u1.radius + u2.radius) * GameData.UNIT_COLLISION_FACTOR
 	_check("overlapping units are separated", gap >= min_gap - 0.06, "gap=%.2f min=%.2f" % [gap, min_gap])
 	game2.queue_free()
 	await process_frame
@@ -71,6 +71,7 @@ func _run() -> void:
 	_check("ranged range is +50%", is_equal_approx(float(GameData.UNITS["ranged"]["range"]), 10.5))
 	_check("siege range is +50%", is_equal_approx(float(GameData.UNITS["siege"]["range"]), 18.0))
 	_check("wave scale is 1.5", is_equal_approx(GameData.WAVE_SCALE, 1.5))
+	_check("unit collision volume is +20%", is_equal_approx(GameData.UNIT_COLLISION_FACTOR, 1.2))
 	_check("projectile speeds are slowed",
 		float(GameData.PROJECTILE_SPEEDS.get("bullet", 0.0)) <= 45.0
 		and float(GameData.PROJECTILE_SPEEDS.get("mortar", 0.0)) <= 20.0)

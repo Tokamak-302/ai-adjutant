@@ -7,22 +7,32 @@
 | 测试 | 命令 | 结果 |
 | --- | --- | --- |
 | 地图生成与寻路 | `--headless --path . --script tests/test_map.gd` | 通过：8 个种子下地形、高台/坡道、资源点、特殊点、基地布局与基地间 A* 可达性检查均通过 |
-| 寻路与模拟性能 | `--headless --path . --script tests/test_perf.gd` | 视野缓存与最近可通行格缓存后：200 次 A* 寻路平均 0.57 ms/次；24 单位模拟 1.57 ms/步；AI 基础模拟 0.29 ms/步（上一轮为 2.13 / 12.21 / 1.99 ms）。数值受测试机负载影响 |
+| 寻路与模拟性能 | `--headless --path . --script tests/test_perf.gd` | 最近一次单独运行：200 次 A* 寻路平均 0.72 ms/次；23 单位模拟 2.44 ms/步；AI 基础模拟 0.32 ms/步（最近可通行格缓存与共享流场生效；数值受测试机负载影响） |
 | 战略 ping 接口 | `--headless --path . --script tests/test_pings.gd` | 通过：8 种指令的接受/拒绝、覆盖、取消、生产完成、侦察完成、扩张判定、宽松进攻判定与全员进攻均通过；17 项 PASS，`t=120.2`，`failures=0` |
 | 编队与波次规则 | `--headless --path . --script tests/test_formation.gd` | 通过：预备队编队、兵力合并、增援、全员进攻、临时集结点、撤退全到达；防守只在基地内补塔且不调动、不取消任何部队，基地外防守被拒绝；40 项 PASS，`t=21.6`，`failures=0` |
 | 持续集结规则 | `--headless --path . --script tests/test_rally.gd` | 通过：非集结点部队也能接受进攻、持续集结不影响已出发编队、新兵优先去集结点、基地遇袭时预备队回防而进攻编队继续、危机解除后预备队返回、取消集结；17 项 PASS，`t=19.0`，`failures=0` |
 | 开始菜单、选择与光标 | `--headless --path . --script tests/test_ui.gd` | 通过：开始菜单等待玩家、开始按钮、战争迷雾隐藏敌方总部、小地图显示白色镜头范围框、帮助暂停/恢复、当前可见目标点击与拖框、多选摘要、资源点/特殊点选择信息、ping 模式清除选择与再次点击取消、8 种光标形状互不相同且与实际指令对应；全部检查通过 |
 | 战争迷雾 | `--headless --path . --script tests/test_fog.gd` | 通过：己方总部初始可见、敌方总部和敌方资源点初始隐藏、初始可见格为有限区域、已探索包含可见、揭示后敌方总部可见、失去视野后重新隐藏、已探索静态资源仍可见；`failures=0` |
 | 流场寻路 | `--headless --path . --script tests/test_flow.gd` | 通过：基地出口到敌方出口的流场路径可达、步数有界、单位阻挡不打乱共享流场、A* 回退可用、流场缓存可清理；`failures=0` |
-| 视野与总部 | `--headless --path . --script tests/test_vision.gd` | 通过：汲取半径与总部射程均为 18 米，总部视野 18 米/兵营与塔 16 米；六兵种基础视野 16/17.5/18/28/16.5/26 米均高于塔射程 14 米，斥候与空军获得高空视野（28/26 米）；共享视野名单数值正确，25 米外敌军仅斥候可发现；`failures=0` |
+| 视野与总部 | `--headless --path . --script tests/test_vision.gd` | 通过：汲取半径与总部射程均为 18 米，总部视野 20 米/兵营与塔 18 米；六兵种基础视野 16/17.5/18/23/16.5/21 米均高于塔射程 14 米，斥候与空军获得高空视野（23/21 米）；联盟共享视野名单数值正确，25 米外敌军仅斥候可发现；`failures=0` |
 | 斥候避战 | `--headless --path . --script tests/test_scout_avoidance.gd` | 通过：敌军进入斥候视野与航线后约 1 秒反应期内保持直行，随后改用绕行路径避战，威胁消失后恢复原侦察路线；`failures=0` |
-| 细节优化回归 | `--headless --path . --script tests/test_details.gd` | 通过：无侦察扩张 ping、1 分钟内裸双开、波次构成 ×1.5、重叠单位分离、远程/攻城射程 +50%、弹速与收入检查；种子 1/42/2026 的基地高台、单坡道出口、基地间直线受阻和更多高地检查也全部通过；`failures=0` |
-| 无压力经济 | `--headless --path . --script tests/test_economy.gd -- 3.75 7200 42` | 通过：收入 3.75/秒、并行施工与更高产能优先级下，60 人口在 495.2 秒达到，第二座总部在 240.9 秒放下；终局 3 总部、6 兵营、2 防御塔、资源 10684（达到人口上限后资源不再消耗） |
+| 细节优化回归 | `--headless --path . --script tests/test_details.gd` | 通过：无侦察扩张 ping、1 分钟内裸双开、波次构成 ×1.5、重叠单位分离且碰撞分离系数为 1.2（+20%）、远程/攻城射程 +50%、弹速与收入检查；种子 1/42/2026 的基地高台、单坡道出口、基地间直线受阻和更多高地检查也全部通过；`failures=0` |
+| 无压力经济 | `--headless --path . --script tests/test_economy.gd -- 3.75 7200 42` | 通过：收入 3.75/秒、并行施工与更高产能优先级下，60 人口在 501.8 秒达到，第二座总部在 240.9 秒放下；终局 3 总部、6 兵营、2 防御塔、资源 10954（达到人口上限后资源不再消耗） |
 | 修复回归 | `--headless --path . --script tests/test_fixes.gd` | 通过：6 兵种 HP 为原值 70%、小地图旋转映射、特效定时清理与游戏结束清理、远程单位在 9.5m 处索敌成功、弱兵力自动撤退/强兵力不撤退；`failures=0` |
 | 建筑与音效回归 | `--headless --path . --script tests/test_upgrades.gd` | 通过：防御塔射程 14.0 高于火铳手 10.5×1.3 且不超过迫击炮 18.0；施工建筑初始 10% 生命并随时间增长、被摧毁不退款、建筑半径缩小 10%；AI 可同时建造多座建筑，兵营目标随兵力增至 6；程序化施工/攻击/阵亡音效库存在；`failures=0` |
-| AI 对局回归 | `--headless --path . --script tests/test_ai.gd -- <步数> <种子>` | 用于长局回归；结果见下节 |
+| 多 AI 垂直切片 | `--headless --path . --script tests/test_multi_ai.gd` | 通过：3 个 AI 指挥官、team 3 青岚城邦、联盟共享视野、三基地、无脚本波次、按 AI 定向的 ping 路由、选择器“所有AI/银溪/青岚”默认值与高亮上移、90 秒三 AI 各自造兵；32 项检查 `failures=0` |
+| AI 对局回归 | `--headless --path . --script tests/test_ai.gd -- <步数> <种子>` | 用于单 AI 兼容模式长局回归；结果见下节 |
 
 说明：Godot 在部分 Windows 环境会打印 `Failed to read the root certificate store`，这是引擎读取系统证书存储的提示，不影响本项目运行。脚本退出码可能因此非 0，判断游戏结果以日志中的 `GAME OVER` / `end` 行和 `failures=0` / `PASS` 为准。
+
+## 多 AI 垂直切片与视野/碰撞调整轮（2026-12-21）
+
+- **2 盟友 + 1 敌方指挥官**：主模式创建 3 个独立 `AICommander`：银溪城邦（team 0）与青岚城邦（team 3）为盟友，黑棘城邦（team 1）为敌方 AI 指挥官；三个基地都位于单坡道高台，青岚基地及其资源簇已加入地图生成。敌方不再依赖脚本波次，主模式关闭波次。
+- **指令对象选择**：指令栏上方新增 `所有AI`（默认）/`银溪城邦`/`青岚城邦` 选择器；选中项为金色 2px 边框并上移。`Game.player_ping(type,pos,target_team)` 在 `所有AI` 时向两个盟友扇出，指定 AI 时只发给该指挥官；单个目标时返回旧的 ping 结果字段（包含 `id`），多目标时返回 `{ok, results}`。
+- **视野与碰撞**：单位碰撞分离系数 `GameData.UNIT_COLLISION_FACTOR = 1.2`（冲突距离整体 +20%）；狼骑斥候、双足飞龙基础视野各降低 5 米至 23/21 米；总部视野 18→20 米，兵营/防御塔 16→18 米。玩家的战争迷雾 = 两个盟友 AI 的联盟共享视野；敌方 AI 使用自己的视野。
+- **测试修复**：`Game.player_ping` 单目标返回值兼容旧测试，修正 `test_pings`/`test_formation`/`test_rally`/`test_fixes` 的 ID 读取；地图中央遮挡改为保留地并阻止孤立可通行格，修复 `test_scout_avoidance` 的中心起点；`_nearest_walkable` 缓存结果正确写回成员数组。
+- **回归结果**：`test_map`（8 种子有效）、`test_perf`（最近单独运行：A* 0.72 ms/次，23 单位 2.44 ms/步，AI 0.32 ms/步）、`test_pings`（`t=120.2 failures=0`）、`test_formation`（`t=20.6 failures=0`）、`test_rally`（`t=19.0 failures=0`）、`test_fixes`、`test_upgrades`、`test_fog`、`test_flow`、`test_details`、`test_vision`、`test_scout_avoidance`、`test_multi_ai`（32 项，`t=90.4 failures=0`）、`test_ui`、`test_economy`（第二座总部 240.9 秒、60 人口 501.8 秒、终局资源 10954）全部通过。`test_ai -- 300 42` 通过；未重新运行 12 种子平衡回归。
+- **截图**：`screenshots/multi-ai.png`（双 AI 盟友 + 敌方指挥官界面与指令对象选择器）。
 
 ## 视野、总部与斥候避战轮（2026-12-21）
 

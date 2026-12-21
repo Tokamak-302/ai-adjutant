@@ -4,6 +4,8 @@ extends RefCounted
 const TEAM_ALLY := 0
 const TEAM_ENEMY := 1
 const TEAM_NEUTRAL := 2
+const TEAM_ALLY_B := 3
+const UNIT_COLLISION_FACTOR := 1.2
 
 const UNIT_CAP := 60
 const CELL_SIZE := 4.0
@@ -14,8 +16,8 @@ const HQ_ABSORB_RADIUS := 18.0
 # displayed vision so that both the shared fog of war and the AI's knowledge
 # use exactly the same sight radius.
 const UNIT_VISION_BONUS := 1.5
-const HQ_VISION_RADIUS := 18.0
-const BUILDING_VISION_RADIUS := 16.0
+const HQ_VISION_RADIUS := 20.0
+const BUILDING_VISION_RADIUS := 18.0
 const START_RESOURCES := 400.0
 const FIRST_WAVE_TIME := 180.0
 const WAVE_INTERVAL := 120.0
@@ -73,7 +75,7 @@ const UNITS := {
 		"name": "狼骑斥候", "short": "狼骑", "role": "高速侦察与骚扰",
 		"hp": 238.0, "damage": 16.0, "interval": 1.3, "range": 1.2,
 		"cost": 70.0, "train_time": 12.0, "speed": 5.6,
-		"vision": 28.0, "aggro": 10.0, "radius": 1.0,
+		"vision": 23.0, "aggro": 10.0, "radius": 1.0,
 		"flying": false, "can_attack_air": false, "projectile": "", "splash": 0.0,
 	},
 	"support": {
@@ -89,7 +91,7 @@ const UNITS := {
 		"name": "双足飞龙", "short": "飞龙", "role": "空军",
 		"hp": 210.0, "damage": 22.0, "interval": 1.6, "range": 6.0,
 		"cost": 140.0, "train_time": 20.0, "speed": 4.8,
-		"vision": 26.0, "aggro": 9.0, "radius": 1.15,
+		"vision": 21.0, "aggro": 9.0, "radius": 1.15,
 		"flying": true, "can_attack_air": true, "projectile": "bolt", "splash": 0.0,
 	},
 }
@@ -138,13 +140,35 @@ const TEAM_COLORS := {
 	TEAM_ALLY: Color(0.22, 0.62, 1.0),
 	TEAM_ENEMY: Color(1.0, 0.30, 0.24),
 	TEAM_NEUTRAL: Color(0.62, 0.64, 0.58),
+	TEAM_ALLY_B: Color(0.16, 0.86, 0.68),
 }
 
 const TEAM_NAMES := {
 	TEAM_ALLY: "银溪城邦",
 	TEAM_ENEMY: "黑棘城邦",
 	TEAM_NEUTRAL: "中立",
+	TEAM_ALLY_B: "青岚城邦",
 }
+
+static func is_allied_team(team_id: int) -> bool:
+	return team_id == TEAM_ALLY or team_id == TEAM_ALLY_B
+
+static func teams_allied(a: int, b: int) -> bool:
+	return a == b or (is_allied_team(a) and is_allied_team(b))
+
+static func allied_teams(team_id: int) -> Array[int]:
+	if is_allied_team(team_id):
+		return [TEAM_ALLY, TEAM_ALLY_B]
+	return [team_id]
+
+static func enemy_teams(team_id: int) -> Array[int]:
+	if is_allied_team(team_id):
+		return [TEAM_ENEMY]
+	if team_id == TEAM_ENEMY:
+		return [TEAM_ALLY, TEAM_ALLY_B]
+	if team_id == TEAM_NEUTRAL:
+		return [TEAM_ALLY, TEAM_ENEMY, TEAM_ALLY_B]
+	return []
 
 const SPECIAL_HEAL := "heal"
 const SPECIAL_DEFENSE := "defense"

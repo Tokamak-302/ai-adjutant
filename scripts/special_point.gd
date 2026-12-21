@@ -79,10 +79,8 @@ func _effect_color() -> Color:
 	return Color(0.70, 0.52, 1.0)
 
 func _owner_color() -> Color:
-	if owner_team == GameData.TEAM_ALLY:
-		return GameData.TEAM_COLORS[GameData.TEAM_ALLY]
-	if owner_team == GameData.TEAM_ENEMY:
-		return GameData.TEAM_COLORS[GameData.TEAM_ENEMY]
+	if owner_team >= 0 and GameData.TEAM_COLORS.has(owner_team):
+		return GameData.TEAM_COLORS[owner_team]
 	return _effect_color()
 
 func refresh_visual() -> void:

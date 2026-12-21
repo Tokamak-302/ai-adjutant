@@ -34,6 +34,8 @@ var team_resources: Dictionary = {0: 400.0, 1: 400.0}
 var dead_queue: Array[Entity] = []
 var ai: AICommander = null
 var ai_team: int = AI_TEAM
+var ais: Dictionary = {}
+var multi_ai_mode: bool = false
 
 var terrain_root: Node3D = null
 var units_root: Node3D = null
@@ -73,8 +75,10 @@ func _process(delta: float) -> void:
 		if game_over:
 			break
 
-func start(p_seed: int, p_visual: bool = true) -> void:
+func start(p_seed: int, p_visual: bool = true, p_multi_ai: bool = false) -> void:
 	visual_enabled = p_visual
+	multi_ai_mode = p_multi_ai
+	waves_enabled = not p_multi_ai
 	map_seed = p_seed
 	rng.seed = p_seed
 	map_data = MapData.new()
@@ -92,8 +96,14 @@ func start(p_seed: int, p_visual: bool = true) -> void:
 	special_points.clear()
 	cluster_nodes.clear()
 	dead_queue.clear()
-	team_resources = {0: GameData.START_RESOURCES, 1: GameData.START_RESOURCES}
-	income_total = {0: 0.0, 1: 0.0}
+	team_resources = {
+		0: GameData.START_RESOURCES,
+		1: GameData.START_RESOURCES,
+		GameData.TEAM_ALLY_B: GameData.START_RESOURCES,
+	}
+	income_total = {0: 0.0, 1: 0.0, GameData.TEAM_ALLY_B: 0.0}
+	ais.clear()
+	ai = null
 	wave_number = 0
 	next_wave_time = WAVE_BASE
 	wave_history.clear()
@@ -140,9 +150,7 @@ func start(p_seed: int, p_visual: bool = true) -> void:
 	_spawn_special_points()
 	_spawn_starting_bases()
 	_spawn_creeps()
-	ai = AICommander.new()
-	ai.setup(self, AI_TEAM)
-	ai.initialize()
+	_spawn_commanders()
 	_update_visibility(0.0, true)
 
 func _build_fog_overlay() -> void:
@@ -224,13 +232,14 @@ func _build_terrain() -> void:
 
 func get_vision_seers(team: int) -> Array[Dictionary]:
 	var seers: Array[Dictionary] = []
+	var teams: Array[int] = GameData.allied_teams(team)
 	for building_entry in buildings:
 		var building: Building = building_entry
-		if building.alive and building.team == team:
+		if building.alive and teams.has(building.team):
 			seers.append({"pos": building.get_horizontal_position(), "vision": float(building.vision)})
 	for unit_entry in units:
 		var unit: Unit = unit_entry
-		if unit.alive and unit.team == team:
+		if unit.alive and teams.has(unit.team):
 			seers.append({"pos": unit.get_horizontal_position(), "vision": float(unit.vision) + GameData.UNIT_VISION_BONUS})
 	return seers
 
@@ -321,14 +330,14 @@ func is_entity_visible(entity: Object) -> bool:
 		var unit: Unit = entity as Unit
 		if not unit.alive:
 			return false
-		if unit.team == AI_TEAM:
+		if GameData.teams_allied(unit.team, AI_TEAM):
 			return true
 		return is_cell_visible(map_data.world_to_cell(unit.get_horizontal_position()))
 	if entity is Building:
 		var building: Building = entity as Building
 		if not building.alive:
 			return false
-		if building.team == AI_TEAM:
+		if GameData.teams_allied(building.team, AI_TEAM):
 			return true
 		return is_cell_visible(map_data.world_to_cell(building.get_horizontal_position()))
 	if entity is ResourceNode:
@@ -372,12 +381,45 @@ func _spawn_starting_bases() -> void:
 	var enemy_hq := place_starting_building(1, "hq", MapData.S_ENEMY, "")
 	if enemy_hq != null:
 		enemy_hq.finish_now()
-	# Enemy strongpoint: two towers and two barracks, static and without an economy.
+	if multi_ai_mode:
+		var ally_b_hq := place_starting_building(GameData.TEAM_ALLY_B, "hq", MapData.S_ALLY_B, "")
+		if ally_b_hq != null:
+			ally_b_hq.finish_now()
+		# Every commander starts from one HQ in the vertical slice.
+		return
+	# Legacy single-AI mode keeps the static enemy strongpoint and scripted waves.
 	var enemy_hq_pos := get_primary_hq_position(1)
 	place_starting_near(1, "tower", enemy_hq_pos + Vector3(-24.0, 0.0, 8.0), 8)
 	place_starting_near(1, "tower", enemy_hq_pos + Vector3(-10.0, 0.0, 22.0), 8)
 	place_starting_near(1, "barracks", enemy_hq_pos + Vector3(14.0, 0.0, 14.0), 8, "melee")
 	place_starting_near(1, "barracks", enemy_hq_pos + Vector3(-16.0, 0.0, -8.0), 8, "ranged")
+
+func _spawn_commanders() -> void:
+	var teams: Array[int] = [GameData.TEAM_ALLY]
+	if multi_ai_mode:
+		teams = [GameData.TEAM_ALLY, GameData.TEAM_ALLY_B, GameData.TEAM_ENEMY]
+	for team_id in teams:
+		var commander := AICommander.new()
+		commander.setup(self, team_id)
+		ais[team_id] = commander
+		commander.initialize()
+	ai = ais.get(GameData.TEAM_ALLY) as AICommander
+
+func get_ai_for_team(team_id: int) -> AICommander:
+	return ais.get(team_id) as AICommander
+
+func get_friendly_ai_teams() -> Array[int]:
+	if multi_ai_mode:
+		return [GameData.TEAM_ALLY, GameData.TEAM_ALLY_B]
+	return [GameData.TEAM_ALLY]
+
+func get_friendly_pings() -> Array[Dictionary]:
+	var pings: Array[Dictionary] = []
+	for team_id in get_friendly_ai_teams():
+		var c: AICommander = ais.get(team_id) as AICommander
+		if c != null:
+			pings.append_array(c.get_ping_list())
+	return pings
 
 func place_starting_near(team: int, kind: String, near_pos: Vector3, radius_cells: int, barracks_type: String = "") -> Building:
 	var site := find_build_site(team, kind, near_pos, radius_cells, 0.0, 18.0, true)
@@ -641,7 +683,12 @@ func get_primary_hq(team: int) -> Building:
 			return cached
 	var best: Building = null
 	var best_dist := 1e20
-	var anchor := map_data.footprint_center("hq", MapData.S_ALLY if team == 0 else MapData.S_ENEMY)
+	var anchor_cell: Vector2i = MapData.S_ALLY
+	if team == GameData.TEAM_ENEMY:
+		anchor_cell = MapData.S_ENEMY
+	elif team == GameData.TEAM_ALLY_B:
+		anchor_cell = MapData.S_ALLY_B
+	var anchor := map_data.footprint_center("hq", anchor_cell)
 	for b in buildings:
 		if b.alive and b.team == team and b.building_kind == "hq":
 			var d := _dist_xz(b.global_position, anchor)
@@ -655,9 +702,11 @@ func get_primary_hq_position(team: int) -> Vector3:
 	var hq := get_primary_hq(team)
 	if hq != null:
 		return hq.global_position
-	if team == 0:
-		return map_data.footprint_center("hq", MapData.S_ALLY)
-	return map_data.footprint_center("hq", MapData.S_ENEMY)
+	if team == GameData.TEAM_ENEMY:
+		return map_data.footprint_center("hq", MapData.S_ENEMY)
+	if team == GameData.TEAM_ALLY_B:
+		return map_data.footprint_center("hq", MapData.S_ALLY_B)
+	return map_data.footprint_center("hq", MapData.S_ALLY)
 
 func get_income_rate(team: int) -> float:
 	var rate := 0.0
@@ -708,7 +757,7 @@ func find_nearest_enemy(attacker: Entity, radius: float, can_attack_air: bool, i
 	if attacker is Unit and (attacker as Unit).is_creep:
 		allows_buildings = false
 	for u in units:
-		if not u.alive or u.team == attacker.team:
+		if not u.alive or GameData.teams_allied(u.team, attacker.team):
 			continue
 		if u.team == GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:
 			continue
@@ -728,7 +777,7 @@ func find_nearest_enemy(attacker: Entity, radius: float, can_attack_air: bool, i
 	if not allows_buildings:
 		return null
 	for b in buildings:
-		if not b.alive or b.team == attacker.team or b.team == GameData.TEAM_NEUTRAL:
+		if not b.alive or GameData.teams_allied(b.team, attacker.team) or b.team == GameData.TEAM_NEUTRAL:
 			continue
 		var d := attacker.horizontal_distance_to(b)
 		if d <= radius + b.radius:
@@ -757,7 +806,7 @@ func find_debuff_target(unit: Unit, radius: float) -> Unit:
 	var best: Unit = null
 	var best_d := 1e20
 	for u in units:
-		if not u.alive or u.team == unit.team or u.is_creep:
+		if not u.alive or GameData.teams_allied(u.team, unit.team) or u.is_creep:
 			continue
 		var d := unit.horizontal_distance_to(u)
 		if d <= radius + u.radius and d < best_d:
@@ -782,10 +831,10 @@ func _apply_attack_damage(attacker: Entity, target: Variant, center: Vector3, dm
 	if splash > 0.0:
 		var victims: Array[Entity] = []
 		for u in units:
-			if u.alive and u.team != attacker.team and _dist_xz(u.get_horizontal_position(), center) <= splash + u.radius:
+			if u.alive and not GameData.teams_allied(u.team, attacker.team) and _dist_xz(u.get_horizontal_position(), center) <= splash + u.radius:
 				victims.append(u)
 		for b in buildings:
-			if b.alive and b.team != attacker.team and _dist_xz(b.get_horizontal_position(), center) <= splash + b.radius:
+			if b.alive and not GameData.teams_allied(b.team, attacker.team) and _dist_xz(b.get_horizontal_position(), center) <= splash + b.radius:
 				victims.append(b)
 		for v in victims:
 			v.take_damage(dmg, source)
@@ -922,7 +971,7 @@ func building_perform_attack(attacker: Building, target: Entity) -> void:
 
 func _special_damage_multiplier(team: int, pos: Vector3) -> float:
 	for sp in special_points:
-		if sp.owner_team == team and sp.point_type == GameData.SPECIAL_DEFENSE:
+		if GameData.teams_allied(sp.owner_team, team) and sp.point_type == GameData.SPECIAL_DEFENSE:
 			if _dist_xz(sp.global_position, pos) <= GameData.SPECIAL_EFFECT_RADIUS:
 				return 1.15
 	return 1.0
@@ -942,7 +991,7 @@ func on_entity_died(entity: Entity, source: Node = null) -> void:
 		entry["event"] = "enemy_unit_killed"
 	elif entity.team == 1 and entity.is_building():
 		entry["event"] = "enemy_building_killed"
-	elif entity.team == 0:
+	elif GameData.is_allied_team(entity.team):
 		entry["event"] = "ally_lost"
 	else:
 		entry["event"] = "neutral_killed"
@@ -958,17 +1007,26 @@ func on_entity_died(entity: Entity, source: Node = null) -> void:
 	if visual_enabled:
 		_spawn_death_visual(entity)
 	play_sfx("death", -3.0)
-	if ai != null:
-		ai.on_entity_died(entity, source)
+	_notify_ai_entity_died(entity, source)
+
+func _notify_ai_entity_died(entity: Entity, source: Node = null) -> void:
+	for ai_entry in ais.values():
+		var commander: AICommander = ai_entry
+		if commander != null:
+			commander.on_entity_died(entity, source as Entity)
 
 func on_building_complete(building: Building) -> void:
 	play_sfx("build_done", -4.0)
-	if ai != null:
-		ai.on_building_complete(building)
+	for ai_entry in ais.values():
+		var commander: AICommander = ai_entry
+		if commander != null:
+			commander.on_building_complete(building)
 
 func on_hq_upgraded(hq: Building) -> void:
-	if ai != null:
-		ai.on_hq_upgraded(hq)
+	for ai_entry in ais.values():
+		var commander: AICommander = ai_entry
+		if commander != null:
+			commander.on_hq_upgraded(hq)
 
 func _update_economy(dt: float) -> void:
 	for n in resource_nodes:
@@ -996,53 +1054,50 @@ func _update_economy(dt: float) -> void:
 
 func _update_specials(dt: float) -> void:
 	for sp in special_points:
-		var present_ally := 0
-		var present_enemy := 0
+		var counts: Dictionary = {0: 0, 1: 0, GameData.TEAM_ALLY_B: 0}
 		for u in units:
-			if not u.alive or u.team == 2:
+			if not u.alive or u.team == GameData.TEAM_NEUTRAL:
 				continue
 			if _dist_xz(u.get_horizontal_position(), sp.global_position) <= GameData.SPECIAL_RADIUS:
-				if u.team == 0:
-					present_ally += 1
-				elif u.team == 1:
-					present_enemy += 1
-		sp.contested = present_ally > 0 and present_enemy > 0
-		if present_ally > 0 and present_enemy == 0:
-			if sp.owner_team != 0 and sp.capture_team != 0:
-				sp.capture_team = 0
+				if counts.has(u.team):
+					counts[u.team] = int(counts[u.team]) + 1
+		var ally_count: int = int(counts[0]) + int(counts[GameData.TEAM_ALLY_B])
+		var enemy_count: int = int(counts[1])
+		sp.contested = ally_count > 0 and enemy_count > 0
+		var capturing_team: int = -1
+		var can_capture: bool = false
+		if ally_count > 0 and enemy_count == 0:
+			if not GameData.is_allied_team(sp.owner_team):
+				capturing_team = GameData.TEAM_ALLY if int(counts[0]) > 0 else GameData.TEAM_ALLY_B
+				can_capture = true
+		elif enemy_count > 0 and ally_count == 0:
+			if sp.owner_team != GameData.TEAM_ENEMY:
+				capturing_team = GameData.TEAM_ENEMY
+				can_capture = true
+		if can_capture:
+			if sp.capture_team != capturing_team:
+				sp.capture_team = capturing_team
 				sp.capture_progress = 0.0
-			if sp.owner_team != 0:
-				sp.capture_progress += dt
-				if sp.capture_progress >= GameData.SPECIAL_CAPTURE_TIME:
-					sp.owner_team = 0
-					sp.capture_progress = 0.0
-					sp.refresh_visual()
-					battle_log.append({"time": sim_time, "text": "银溪城邦占领了%s" % GameData.SPECIAL_NAMES.get(sp.point_type, "")})
-					if battle_log.size() > 40:
-						battle_log.pop_front()
-		elif present_enemy > 0 and present_ally == 0:
-			if sp.owner_team != 1 and sp.capture_team != 1:
-				sp.capture_team = 1
+			sp.capture_progress += dt
+			if sp.capture_progress >= GameData.SPECIAL_CAPTURE_TIME:
+				sp.owner_team = capturing_team
 				sp.capture_progress = 0.0
-			if sp.owner_team != 1:
-				sp.capture_progress += dt
-				if sp.capture_progress >= GameData.SPECIAL_CAPTURE_TIME:
-					sp.owner_team = 1
-					sp.capture_progress = 0.0
-					sp.refresh_visual()
-					battle_log.append({"time": sim_time, "text": "黑棘城邦占领了%s" % GameData.SPECIAL_NAMES.get(sp.point_type, "")})
-					if battle_log.size() > 40:
-						battle_log.pop_front()
+				sp.capture_team = -1
+				sp.refresh_visual()
+				battle_log.append({"time": sim_time, "text": "%s占领了%s" % [GameData.team_name(capturing_team), GameData.SPECIAL_NAMES.get(sp.point_type, "")]})
+				if battle_log.size() > 40:
+					battle_log.pop_front()
 		else:
 			if sp.capture_progress > 0.0:
 				sp.capture_progress = maxf(0.0, sp.capture_progress - dt * 0.5)
-		# Healing effect for the owner.
-		if sp.owner_team == 0 or sp.owner_team == 1:
-			if sp.point_type == GameData.SPECIAL_HEAL:
-				for u in units:
-					if u.alive and u.team == sp.owner_team and not u.is_creep:
-						if _dist_xz(u.get_horizontal_position(), sp.global_position) <= GameData.SPECIAL_EFFECT_RADIUS:
-							u.hp = minf(u.max_hp, u.hp + u.max_hp * 0.02 * dt)
+			if sp.capture_progress <= 0.0:
+				sp.capture_team = -1
+		# Healing effect for the owner and its allies.
+		if sp.point_type == GameData.SPECIAL_HEAL and sp.owner_team >= 0:
+			for u in units:
+				if u.alive and not u.is_creep and GameData.teams_allied(u.team, sp.owner_team):
+					if _dist_xz(u.get_horizontal_position(), sp.global_position) <= GameData.SPECIAL_EFFECT_RADIUS:
+						u.hp = minf(u.max_hp, u.hp + u.max_hp * 0.02 * dt)
 
 func _update_waves() -> void:
 	if game_over or not waves_enabled:
@@ -1143,24 +1198,32 @@ func _cleanup_dead() -> void:
 func _check_game_over() -> void:
 	if game_over:
 		return
-	var ally_hqs := get_team_hqs(0)
-	var enemy_hqs := get_team_hqs(1)
+	var enemy_hqs := get_team_hqs(GameData.TEAM_ENEMY)
+	var ally_hqs: Array[Building] = get_team_hqs(GameData.TEAM_ALLY)
+	if multi_ai_mode:
+		ally_hqs.append_array(get_team_hqs(GameData.TEAM_ALLY_B))
+	var victory: bool = false
+	var defeat: bool = false
 	if enemy_hqs.is_empty():
-		game_over = true
-		running = false
-		result = "victory"
-		result_detail = "黑棘城邦的总部全部被摧毁。"
-		_clear_transients()
-		if ai != null:
-			ai.on_game_over(true)
+		victory = true
 	elif ally_hqs.is_empty():
-		game_over = true
-		running = false
-		result = "defeat"
-		result_detail = "银溪城邦的总部全部被摧毁。"
-		_clear_transients()
-		if ai != null:
-			ai.on_game_over(false)
+		defeat = true
+	if not victory and not defeat:
+		return
+	game_over = true
+	running = false
+	result = "victory" if victory else "defeat"
+	if victory:
+		result_detail = "黑棘城邦的总部全部被摧毁。"
+	else:
+		result_detail = "银溪城邦和青岚城邦的总部全部被摧毁。"
+	_clear_transients()
+	for ai_entry in ais.values():
+		var commander: AICommander = ai_entry
+		if commander == null:
+			continue
+		var won: bool = GameData.is_allied_team(commander.team) if victory else commander.team == GameData.TEAM_ENEMY
+		commander.on_game_over(won)
 
 # ---------------------------------------------------------------------------
 # Unit collision handling
@@ -1197,7 +1260,7 @@ func _resolve_unit_overlaps() -> void:
 				var dx: float = pb.x - pa.x
 				var dz: float = pb.z - pa.z
 				var dist: float = sqrt(dx * dx + dz * dz)
-				var min_dist: float = a.radius + b.radius
+				var min_dist: float = (a.radius + b.radius) * GameData.UNIT_COLLISION_FACTOR
 				if dist >= min_dist:
 					continue
 				var dir_x: float
@@ -1244,8 +1307,10 @@ func step_sim(dt: float) -> void:
 	_update_projectiles(dt)
 	_cleanup_transients()
 	_update_waves()
-	if ai != null:
-		ai.tick(dt)
+	for ai_entry in ais.values():
+		var commander: AICommander = ai_entry
+		if commander != null:
+			commander.tick(dt)
 	_update_visibility(dt)
 	_cleanup_dead()
 	_check_game_over()
@@ -1449,14 +1514,41 @@ func set_ping_color(id: int, color: Color) -> void:
 				mat.albedo_color = color
 				mat.emission = color * 1.5
 
-func player_ping(type: String, pos: Vector3) -> Dictionary:
-	if ai == null:
-		return {"ok": false}
-	return ai.receive_ping(type, pos)
+func player_ping(type: String, pos: Vector3, target_team: int = -1) -> Dictionary:
+	if game_over:
+		return {"ok": false, "reason": "战斗已经结束"}
+	var teams: Array[int] = []
+	if multi_ai_mode:
+		if target_team == -1:
+			teams = get_friendly_ai_teams()
+		elif GameData.is_allied_team(target_team):
+			teams = [target_team]
+	else:
+		teams = [GameData.TEAM_ALLY]
+	var results: Array[Dictionary] = []
+	var accepted: bool = false
+	for team_id in teams:
+		var commander: AICommander = ais.get(team_id) as AICommander
+		if commander == null:
+			continue
+		var result: Dictionary = commander.receive_ping(type, pos)
+		results.append(result)
+		if bool(result.get("ok", false)):
+			accepted = true
+	if not accepted:
+		if results.size() == 1:
+			return results[0]
+		return {"ok": false, "reason": "没有可用的 AI 指挥官"}
+	# 单个指挥官时保留旧接口形状（顶层包含 id/status），多 AI 扇出时返回聚合结果。
+	if results.size() == 1:
+		return results[0]
+	return {"ok": true, "results": results}
 
 func cancel_ping(id: int) -> void:
-	if ai != null:
-		ai.cancel_ping(id)
+	for ai_entry in ais.values():
+		var commander: AICommander = ai_entry
+		if commander != null:
+			commander.cancel_ping(id)
 
 func toggle_pause() -> void:
 	paused = not paused

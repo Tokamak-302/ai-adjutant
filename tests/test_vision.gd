@@ -28,6 +28,10 @@ func _run() -> void:
 	_check(is_equal_approx(own_hq.vision, GameData.HQ_VISION_RADIUS), "HQ uses the new HQ vision")
 	_check(GameData.BUILDING_VISION_RADIUS <= GameData.HQ_VISION_RADIUS, "other buildings do not see farther than the HQ")
 	_check(is_equal_approx(GameData.UNIT_VISION_BONUS, 1.5), "shared unit vision bonus is 1.5")
+	_check(is_equal_approx(GameData.HQ_VISION_RADIUS, 20.0), "HQ vision is raised to 20")
+	_check(is_equal_approx(GameData.BUILDING_VISION_RADIUS, 18.0), "other building vision is raised to 18")
+	_check(is_equal_approx(float(GameData.UNITS["scout"]["vision"]), 23.0), "wolf rider vision is reduced to 23")
+	_check(is_equal_approx(float(GameData.UNITS["air"]["vision"]), 21.0), "wyvern vision is reduced to 21")
 
 	for unit_type in GameData.UNIT_ORDER:
 		var stats: Dictionary = GameData.UNITS[unit_type]
@@ -51,7 +55,7 @@ func _run() -> void:
 	var enemy: Unit = game.spawn_unit(1, "melee", enemy_pos)
 	game._update_visibility(0.0, true)
 	_check(enemy != null and not game.is_entity_visible(enemy), "enemy 25m from the HQ is hidden without a scout")
-	var scout_pos: Vector3 = base_pos + Vector3(0.0, 0.0, 8.0)
+	var scout_pos: Vector3 = base_pos + Vector3(12.0, 0.0, 0.0)
 	var scout: Unit = game.spawn_unit(0, "scout", scout_pos)
 	game._update_visibility(0.0, true)
 	_check(scout != null and enemy != null and game.is_entity_visible(enemy), "scout vision reveals an enemy outside HQ vision")

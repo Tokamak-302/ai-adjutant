@@ -8,6 +8,7 @@ signal start_requested
 signal restart_requested
 signal quit_requested
 signal help_toggled(open: bool)
+signal command_target_changed(target_team: int)
 
 const FONT_PATH := "res://assets/fonts/NotoSansSC-Regular.otf"
 const RTS_OVERLAY_SCRIPT := preload("res://scripts/rts_overlay.gd")
@@ -75,6 +76,8 @@ var _side_timer: float = 0.0
 var _dev_timer: float = 0.0
 var _selection_timer: float = 0.0
 var _selection_entities: Array = []
+var command_target_team: int = -1
+var target_buttons: Dictionary = {}
 
 # Top strip
 var top_bar: PanelContainer
@@ -90,9 +93,12 @@ var speed_group: ButtonGroup
 # Bottom toolbar
 var status_label: Label
 var ping_buttons: Dictionary = {}
+var target_panel: PanelContainer
+var target_row: Control
 
 # Sidebar
 var sidebar_panel: PanelContainer
+var sidebar_team_label: Label
 var voice_button: Button
 var goal_label: Label
 var build_note_label: Label
@@ -137,6 +143,7 @@ func _ready() -> void:
 	_build_top_bar()
 	_build_minimap_panel()
 	_build_toolbar()
+	_build_command_target_panel()
 	_build_sidebar()
 	_build_dev_panel()
 	_build_subtitle()
@@ -145,6 +152,7 @@ func _ready() -> void:
 	_build_start_overlay()
 	_build_selection_panel()
 	_build_overlay_canvas()
+	_rebuild_command_target_buttons()
 	_detect_voice()
 	_update_voice_button()
 	_update_status_label()
@@ -396,6 +404,129 @@ func _build_toolbar() -> void:
 		row.add_child(button)
 
 # ---------------------------------------------------------------------------
+# Command target selector (above the ping toolbar)
+# ---------------------------------------------------------------------------
+
+func _build_command_target_panel() -> void:
+	target_panel = PanelContainer.new()
+	target_panel.name = "CommandTargetPanel"
+	target_panel.anchor_left = 0.5
+	target_panel.anchor_top = 1.0
+	target_panel.anchor_right = 0.5
+	target_panel.anchor_bottom = 1.0
+	target_panel.offset_left = -410.0
+	target_panel.offset_top = -226.0
+	target_panel.offset_right = 410.0
+	target_panel.offset_bottom = -146.0
+	_apply_panel(target_panel, C_PANEL, C_BORDER, 10, 10, 6)
+	ui_root.add_child(target_panel)
+
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 2)
+	target_panel.add_child(column)
+	var hint: Label = _label("指挥对象：选择哪个 AI 接收接下来的 Ping 指令", 11, C_DIM)
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(hint)
+	target_row = Control.new()
+	target_row.custom_minimum_size = Vector2(412.0, 36.0)
+	target_row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	column.add_child(target_row)
+
+func _command_target_options() -> Array[int]:
+	if game == null:
+		return [-1]
+	if not game.multi_ai_mode:
+		return [-1, int(GameData.TEAM_ALLY)]
+	return [-1, int(GameData.TEAM_ALLY), int(GameData.TEAM_ALLY_B)]
+
+func _rebuild_command_target_buttons() -> void:
+	if target_row == null:
+		return
+	for child in target_row.get_children():
+		target_row.remove_child(child)
+		child.queue_free()
+	target_buttons.clear()
+	var options: Array[int] = _command_target_options()
+	if not options.has(command_target_team):
+		command_target_team = -1
+	var button_w: float = 132.0
+	var gap: float = 8.0
+	for i in range(options.size()):
+		var team_id: int = options[i]
+		var label_text: String = "所有AI" if team_id == -1 else GameData.team_name(team_id)
+		var button: Button = _button(label_text, Vector2(button_w, 32.0), 13)
+		button.name = "TargetAll" if team_id == -1 else "TargetTeam%d" % team_id
+		button.tooltip_text = "把指令发送给所有友方 AI" if team_id == -1 else "把指令发送给%s" % GameData.team_name(team_id)
+		button.pressed.connect(_on_command_target_pressed.bind(team_id))
+		target_row.add_child(button)
+		button.size = Vector2(button_w, 32.0)
+		button.position = Vector2(float(i) * (button_w + gap), 4.0)
+		target_buttons[team_id] = button
+	target_row.custom_minimum_size = Vector2(maxf(0.0, float(options.size()) * (button_w + gap) - gap), 36.0)
+	_update_command_target_buttons()
+
+func _update_command_target_buttons() -> void:
+	for team_key in target_buttons.keys():
+		var team_id: int = int(team_key)
+		var button: Button = target_buttons[team_key]
+		var selected: bool = team_id == command_target_team
+		var normal_bg: Color = C_ACCENT_DARK if selected else C_PANEL_DEEP
+		var normal_border: Color = C_GOLD if selected else C_BORDER
+		button.add_theme_stylebox_override("normal", _flat(normal_bg, normal_border, 7, 2 if selected else 1, 9, 5))
+		button.add_theme_stylebox_override("hover", _flat(normal_bg.lightened(0.08), C_GOLD if selected else C_ACCENT, 7, 2 if selected else 1, 9, 5))
+		button.add_theme_stylebox_override("pressed", _flat(C_ACCENT_DARK, C_GOLD, 7, 2, 9, 5))
+		button.add_theme_color_override("font_color", Color.WHITE if selected else C_DIM)
+		button.position.y = 0.0 if selected else 4.0
+
+func _on_command_target_pressed(team_id: int) -> void:
+	if command_target_team == team_id:
+		return
+	command_target_team = team_id
+	_ping_chips_signature = "__unset__"
+	_transcript_signature = "__unset__"
+	_update_command_target_buttons()
+	_refresh_side()
+	_refresh_top()
+	command_target_changed.emit(command_target_team)
+
+func get_command_target_team() -> int:
+	return command_target_team
+
+func _active_ai() -> AICommander:
+	if game == null:
+		return null
+	if command_target_team >= 0:
+		var selected: AICommander = game.get_ai_for_team(command_target_team)
+		if selected != null:
+			return selected
+	return game.ai
+
+func _command_ais() -> Array[AICommander]:
+	var result: Array[AICommander] = []
+	if game == null:
+		return result
+	if command_target_team >= 0:
+		var selected: AICommander = game.get_ai_for_team(command_target_team)
+		if selected != null:
+			result.append(selected)
+		return result
+	for team_id in game.get_friendly_ai_teams():
+		var commander: AICommander = game.get_ai_for_team(team_id)
+		if commander != null:
+			result.append(commander)
+	return result
+
+func _display_team_ids() -> Array[int]:
+	var teams: Array[int] = []
+	if game == null:
+		return teams
+	if command_target_team >= 0:
+		teams.append(command_target_team)
+	else:
+		teams = game.get_friendly_ai_teams()
+	return teams
+
+# ---------------------------------------------------------------------------
 # AI sidebar
 # ---------------------------------------------------------------------------
 
@@ -420,15 +551,15 @@ func _build_sidebar() -> void:
 	var header: HBoxContainer = HBoxContainer.new()
 	header.add_theme_constant_override("separation", 8)
 	var title: Label = _label("AI 指挥席", 20, C_TEXT)
-	var team_tag: Label = _label("银溪城邦", 12, C_ACCENT)
-	team_tag.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	team_tag.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	sidebar_team_label = _label("银溪城邦", 12, C_ACCENT)
+	sidebar_team_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sidebar_team_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	voice_button = _button("语音 开", Vector2(78.0, 26.0), 12)
 	voice_button.toggle_mode = true
 	voice_button.button_pressed = true
 	voice_button.toggled.connect(_on_voice_toggled)
 	header.add_child(title)
-	header.add_child(team_tag)
+	header.add_child(sidebar_team_label)
 	header.add_child(voice_button)
 	column.add_child(header)
 
@@ -580,7 +711,7 @@ func _build_help_overlay() -> void:
 	body.add_theme_font_size_override("normal_font_size", 15)
 	body.add_theme_font_size_override("bold_font_size", 15)
 	body.add_theme_color_override("default_color", C_TEXT)
-	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位、建筑、资源点和特殊中立点查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方全部总部被毁。\n敌军首波在 03:00 出动，之后每 2 分钟一波。[/color]"
+	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。指令面板上方可切换指挥对象（所有AI / 单个盟友）。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位、建筑、资源点和特殊中立点查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方（含盟友）全部总部被毁。\n2 名 AI 盟友协同作战，对抗 1 名敌方 AI 指挥官。[/color]"
 	column.add_child(body)
 	var button_row: HBoxContainer = HBoxContainer.new()
 	button_row.alignment = BoxContainer.ALIGNMENT_END
@@ -666,7 +797,7 @@ func _build_start_overlay() -> void:
 	column.add_theme_constant_override("separation", 12)
 	panel.add_child(column)
 
-	var overline: Label = _label("2.5D RTS  ·  AI 盟友指挥官演示", 13, C_ACCENT)
+	var overline: Label = _label("2.5D RTS  ·  2 盟友 vs 敌方 AI 指挥官", 13, C_ACCENT)
 	column.add_child(overline)
 	var title: Label = _label("AI 副官", 58, C_GOLD)
 	column.add_child(title)
@@ -680,7 +811,7 @@ func _build_start_overlay() -> void:
 	intro.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	intro.add_theme_font_size_override("normal_font_size", 15)
 	intro.add_theme_color_override("default_color", C_TEXT)
-	intro.text = "[color=#9fb3c8]你没有自己的基地和部队，也不能直接微操。[/color]\n[color=#dce7f2]你是战略指挥官：用 8 种战略指令改变 AI 盟友的计划。它会自行运营、造兵、侦察、攻防、回防和换家，并在右侧告诉你为什么听、为什么拒绝。[/color]\n[color=#f2cc70]一局约 10–20 分钟 · 敌军首波在 03:00 出动，之后每 2 分钟一波 · 摧毁敌方全部总部获胜。[/color]"
+	intro.text = "[color=#9fb3c8]你没有自己的基地和部队，也不能直接微操。[/color]\n[color=#dce7f2]你是战略指挥官：用 8 种战略指令改变 AI 盟友的计划。它会自行运营、造兵、侦察、攻防、回防和换家，并在右侧告诉你为什么听、为什么拒绝。[/color]\n[color=#f2cc70]2 名 AI 盟友 vs 敌方 AI 指挥官 · 在指令面板上方选择指挥对象 · 摧毁敌方全部总部获胜。[/color]"
 	column.add_child(intro)
 
 	var grid: GridContainer = GridContainer.new()
@@ -689,7 +820,7 @@ func _build_start_overlay() -> void:
 	grid.add_theme_constant_override("v_separation", 12)
 	column.add_child(grid)
 	var cards: Array[Array] = [
-		["8 种战略指令", "进攻 · 全员 · 防守 · 集结 · 撤退 · 侦察 · 扩张 · 产能\n左键地图落点，右键取消；指令会显示接受或拒绝理由。"],
+		["8 种战略指令", "在指令栏上方选择指挥对象（所有AI / 单个盟友）。\n进攻 · 全员 · 防守 · 集结 · 撤退 · 侦察 · 扩张 · 产能\n左键地图落点，右键取消；指令会显示接受或拒绝理由。"],
 		["编队波次", "进攻和撤退按已编队部队执行；集结指令会保留到取消，新兵优先前往集结点，已出发的编队不受影响。"],
 		["AI 自主运营", "经济、造兵、侦察、攻防、回防、换家与特殊点全部自行决策，人类不能直接微操。"],
 		["读图与选中", "左键点选或拖框查看任意阵营的单位、建筑、资源点和特殊点；选中时显示射程/汲取范围虚线，不影响 AI。WASD、屏幕边缘、滚轮可移动镜头。"],
@@ -735,9 +866,9 @@ func _build_selection_panel() -> void:
 	selection_panel.anchor_right = 0.5
 	selection_panel.anchor_bottom = 1.0
 	selection_panel.offset_left = -340.0
-	selection_panel.offset_top = -272.0
+	selection_panel.offset_top = -356.0
 	selection_panel.offset_right = 340.0
-	selection_panel.offset_bottom = -148.0
+	selection_panel.offset_bottom = -232.0
 	_apply_panel(selection_panel, C_PANEL_DEEP, C_ACCENT, 10, 14, 10)
 	selection_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	selection_panel.visible = false
@@ -922,10 +1053,11 @@ func _unit_bbcode(unit: Unit) -> String:
 	state_parts.append("可对空" if unit.can_attack_air else "不可对空")
 	if unit.flying:
 		state_parts.append("空中单位")
-	if unit.team == 0 and game != null and game.ai != null:
-		if game.ai.squad_ids.has(unit.get_instance_id()):
+	var unit_ai: AICommander = game.get_ai_for_team(unit.team) if game != null else null
+	if unit_ai != null and GameData.is_allied_team(unit.team):
+		if unit_ai.squad_ids.has(unit.get_instance_id()):
 			state_parts.append("进攻编队")
-		elif game.ai.squad_state != "idle":
+		elif unit_ai.squad_state != "idle":
 			state_parts.append("预备队")
 	var state_line: String = "[color=#9fb3c8]" + " · ".join(state_parts) + "[/color]"
 	var support_line: String = ""
@@ -989,9 +1121,11 @@ func bind_game(p_game: Game) -> void:
 		_bound_ai.ai_event.disconnect(_on_ai_event)
 	game = p_game
 	_bound_ai = null
+	command_target_team = -1
 	if game != null and game.ai != null:
 		_bound_ai = game.ai
 		_bound_ai.ai_event.connect(_on_ai_event)
+	_rebuild_command_target_buttons()
 	if minimap != null:
 		minimap.bind_game(game)
 	_ping_status_cache.clear()
@@ -1057,15 +1191,23 @@ func _refresh_top() -> void:
 	if game == null:
 		return
 	time_label.text = GameData.format_time(game.sim_time)
-	var resources: float = float(game.team_resources.get(0, 0.0))
-	var income: float = game.get_income_rate(0)
-	var unit_count: int = game.get_team_unit_count(0)
-	var power: float = game.get_team_power(0)
+	var teams: Array[int] = _display_team_ids()
+	var resources: float = 0.0
+	var income: float = 0.0
+	var unit_count: int = 0
+	var power: float = 0.0
+	for team_id in teams:
+		resources += float(game.team_resources.get(team_id, 0.0))
+		income += game.get_income_rate(team_id)
+		unit_count += game.get_team_unit_count(team_id)
+		power += game.get_team_power(team_id)
 	resource_label.text = "资源 %d  +%.0f/秒" % [int(resources), income]
-	army_label.text = "部队 %d/%d" % [unit_count, GameData.UNIT_CAP]
+	army_label.text = "部队 %d/%d" % [unit_count, GameData.UNIT_CAP * maxi(1, teams.size())]
 	power_label.text = "战力 %d" % int(power)
 	if game.game_over:
 		wave_label.text = "对局结束"
+	elif game.multi_ai_mode:
+		wave_label.text = "2 盟友 vs 敌方指挥官"
 	else:
 		var next_in: float = maxf(0.0, game.next_wave_time - game.sim_time)
 		if game.wave_number <= 0:
@@ -1083,14 +1225,18 @@ func _refresh_top() -> void:
 func _refresh_side() -> void:
 	if game == null or game.ai == null:
 		return
-	var ai: AICommander = game.ai
+	var ai: AICommander = _active_ai()
+	if ai == null:
+		return
+	if sidebar_team_label != null:
+		sidebar_team_label.text = "所有AI" if game.multi_ai_mode and command_target_team == -1 else GameData.team_name(ai.team)
 	var goal_text: String = ai.get_active_goal_label()
 	if goal_text == "":
 		goal_text = "正在判断局势…"
 	goal_label.text = goal_text
 	build_note_label.text = "建设：" + ai.get_build_note()
 	plan_label.text = "计划兵力 %d · 生产周期 %d/6 · 储备 %d" % [ai.planned_army, ai.production_cycle, int(ai.reserve_for_build)]
-	comp_label.text = "部队：" + _composition_text()
+	comp_label.text = "部队：" + _composition_text(_display_team_ids())
 	if ai.enemy_power_known:
 		intel_label.text = "敌情：已侦察 · 估算战力 %s · 单位 %d / 建筑 %d" % [
 			_format_power(ai.enemy_power_estimate),
@@ -1102,12 +1248,12 @@ func _refresh_side() -> void:
 	_update_ping_chips(ai)
 	_update_transcript(ai)
 
-func _composition_text() -> String:
+func _composition_text(team_ids: Array[int] = []) -> String:
 	var counts: Dictionary = {}
 	for unit_type in GameData.UNIT_ORDER:
 		counts[unit_type] = 0
 	for unit in game.units:
-		if not is_instance_valid(unit) or not unit.alive or unit.is_creep or unit.team != 0:
+		if not is_instance_valid(unit) or not unit.alive or unit.is_creep or not team_ids.has(unit.team):
 			continue
 		if counts.has(unit.unit_type):
 			counts[unit.unit_type] = int(counts[unit.unit_type]) + 1
@@ -1136,8 +1282,10 @@ func _is_recent_reject(ping: Dictionary) -> bool:
 		return false
 	return game.sim_time < float(ping.get("marker_remove_at", 0.0))
 
-func _update_ping_chips(ai: AICommander) -> void:
-	var all_pings: Array[Dictionary] = ai.get_ping_list()
+func _update_ping_chips(_ai: AICommander = null) -> void:
+	var all_pings: Array[Dictionary] = []
+	for commander in _command_ais():
+		all_pings.append_array(commander.get_ping_list())
 	var display: Array[Dictionary] = []
 	var signature_parts: PackedStringArray = PackedStringArray()
 	for ping in all_pings:
@@ -1221,7 +1369,10 @@ func _make_ping_chip(ping: Dictionary) -> PanelContainer:
 	var text_column: VBoxContainer = VBoxContainer.new()
 	text_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	text_column.add_theme_constant_override("separation", 1)
-	var title: Label = _label(("AI 自动 · " if bool(ping.get("auto", false)) else "") + GameData.ping_name(ping_type), 12, C_TEXT)
+	var team_tag: String = ""
+	if game != null and game.multi_ai_mode and int(ping.get("team", -1)) >= 0:
+		team_tag = GameData.team_name(int(ping.get("team", -1))) + " · "
+	var title: Label = _label(("AI 自动 · " if bool(ping.get("auto", false)) else "") + team_tag + GameData.ping_name(ping_type), 12, C_TEXT)
 	var detail: Label = _label(status_text, 11, status_color if ping_status == "rejected" else C_DIM, true)
 	text_column.add_child(title)
 	text_column.add_child(detail)
@@ -1684,17 +1835,25 @@ func _show_result() -> void:
 		result_reason.text = "敌方全部总部被摧毁。" if victory else "我方总部全部失守。"
 	var total_pings: int = 0
 	var rejected_pings: int = 0
-	if game.ai != null:
-		for key in game.ai.pings_by_id.keys():
-			var ping: Dictionary = game.ai.pings_by_id[key]
+	for team_id in game.get_friendly_ai_teams():
+		var commander: AICommander = game.get_ai_for_team(team_id)
+		if commander == null:
+			continue
+		for key in commander.pings_by_id.keys():
+			var ping: Dictionary = commander.pings_by_id[key]
 			if bool(ping.get("auto", false)):
 				continue
 			total_pings += 1
 			if String(ping.get("status", "")) == "rejected":
 				rejected_pings += 1
-	result_stats.text = "用时 %s · 敌军波次 %d · 玩家指令 %d 条（被拒绝 %d 条）" % [
-		GameData.format_time(game.sim_time), game.wave_number, total_pings, rejected_pings,
-	]
+	if game.multi_ai_mode:
+		result_stats.text = "用时 %s · 2v1 指挥官战 · 玩家指令 %d 条（被拒绝 %d 条）" % [
+			GameData.format_time(game.sim_time), total_pings, rejected_pings,
+		]
+	else:
+		result_stats.text = "用时 %s · 敌军波次 %d · 玩家指令 %d 条（被拒绝 %d 条）" % [
+			GameData.format_time(game.sim_time), game.wave_number, total_pings, rejected_pings,
+		]
 	var closing_line: String = ""
 	if game.ai != null and not game.ai.transcript.is_empty():
 		var last_entry: Dictionary = game.ai.transcript[game.ai.transcript.size() - 1]

@@ -59,6 +59,8 @@ func _owner_color() -> Color:
 		return Color(0.35, 0.72, 1.0)
 	if team == GameData.TEAM_ENEMY:
 		return Color(1.0, 0.42, 0.28)
+	if team == GameData.TEAM_ALLY_B:
+		return Color(0.24, 0.92, 0.72)
 	return Color(0.78, 0.80, 0.68)
 
 func set_team(new_team: int) -> void:

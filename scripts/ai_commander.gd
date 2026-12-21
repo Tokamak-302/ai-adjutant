@@ -53,6 +53,7 @@ const BARRACK_BUILD_ORDER: Array[String] = ["ranged", "melee", "scout", "air", "
 
 var game: Node = null
 var team: int = 0
+var personality: Dictionary = {}
 var enemy_team: int = 1
 var enemy_teams: Array[int] = [1]
 var map_data: MapData = null
@@ -160,6 +161,89 @@ func setup(p_game: Node, p_team: int) -> void:
 	next_ping_id = team * 100000 + 1
 	map_data = game.map_data
 	sim_time = float(game.sim_time)
+	_init_personality()
+
+func _init_personality() -> void:
+	var ratios: Dictionary = GameData.UNIT_RATIO.duplicate(true)
+	var p: Dictionary = {
+		"title": "稳健统筹",
+		"aggression": 50.0,
+		"expansion": 60.0,
+		"emergency_reserve": 0.0,
+		"unit_ratios": ratios,
+	}
+	if team == GameData.TEAM_ALLY_B:
+		p["title"] = "锐意进取"
+		p["aggression"] = 68.0
+		p["expansion"] = 80.0
+		p["emergency_reserve"] = 40.0
+		p["unit_ratios"] = {"melee": 3.0, "ranged": 4.0, "siege": 1.0, "scout": 1.0, "support": 1.0, "air": 2.0}
+	elif team == GameData.TEAM_ENEMY:
+		p["title"] = "压迫推进"
+		p["aggression"] = 62.0
+		p["expansion"] = 50.0
+		p["emergency_reserve"] = 20.0
+		p["unit_ratios"] = {"melee": 4.0, "ranged": 3.0, "siege": 1.0, "scout": 1.0, "support": 1.0, "air": 2.0}
+	personality = p
+
+func _aggression_ratio() -> float:
+	return clampf(float(personality.get("aggression", 50.0)) / 100.0, 0.0, 1.0)
+
+func _attack_ratio() -> float:
+	return lerpf(1.5, 0.9, _aggression_ratio())
+
+func _attack_min() -> int:
+	return int(round(lerpf(12.0, 4.0, _aggression_ratio())))
+
+func _doom_push_army() -> int:
+	return int(round(lerpf(28.0, 16.0, _aggression_ratio())))
+
+func _retreat_ratio() -> float:
+	return lerpf(0.9, 0.7, _aggression_ratio())
+
+func _expand_min() -> int:
+	return int(round(lerpf(28.0, 8.0, clampf(float(personality.get("expansion", 60.0)) / 100.0, 0.0, 1.0))))
+
+func _max_hq_target() -> int:
+	return 2 if float(personality.get("expansion", 60.0)) < 35.0 else 3
+
+func _unit_ratio(unit_type: String) -> float:
+	var ratios: Dictionary = personality.get("unit_ratios", GameData.UNIT_RATIO)
+	return maxf(0.0, float(ratios.get(unit_type, GameData.UNIT_RATIO.get(unit_type, 0.0))))
+
+func _emergency_reserve() -> float:
+	if base_threat or not _accepted_ping("defend").is_empty() or squad_state == "retreating":
+		return 0.0
+	return maxf(0.0, float(personality.get("emergency_reserve", 0.0)))
+
+func get_personality() -> Dictionary:
+	return personality
+
+func get_personality_title() -> String:
+	return String(personality.get("title", ""))
+
+func get_personality_summary() -> String:
+	return "进攻阈值 ×%.2f · 撤退阈值 ×%.2f · 最少出击 %d · 强推线 %d · 扩张线 %d · 最多总部 %d" % [
+		_attack_ratio(), _retreat_ratio(), _attack_min(), _doom_push_army(), _expand_min(), _max_hq_target()
+	]
+
+func set_personality_value(key: String, value: float) -> void:
+	if key == "aggression":
+		personality["aggression"] = clampf(value, 0.0, 100.0)
+	elif key == "expansion":
+		personality["expansion"] = clampf(value, 0.0, 100.0)
+	elif key == "emergency_reserve":
+		personality["emergency_reserve"] = clampf(value, 0.0, 300.0)
+	_orders_dirty = true
+
+func set_unit_ratio(unit_type: String, value: float) -> void:
+	var ratios: Dictionary = personality.get("unit_ratios", {})
+	ratios[unit_type] = clampf(value, 0.0, 6.0)
+	personality["unit_ratios"] = ratios
+	_orders_dirty = true
+
+func _is_friendly_commander() -> bool:
+	return GameData.is_allied_team(team)
 
 func _is_enemy_team(team_id: int) -> bool:
 	return enemy_teams.has(team_id)
@@ -217,7 +301,7 @@ func on_wave_started(wave_number: int, _spawned_units: Array) -> void:
 	# Waves march toward our base. Hold the defensive line until they have broken
 	# themselves on the towers; attacking out immediately trades away the tower advantage.
 	wave_defend_until = sim_time + 70.0
-	_announce("第%d波敌军已经出动，预计一分多钟后到达。" % wave_number, "warning", "warning")
+	_announce("敌军下一波已经出动，预计一分多钟后到达。", "warning", "warning")
 
 func on_game_over(victory: bool) -> void:
 	game_over = true
@@ -615,7 +699,7 @@ func _missing_desired_barracks_type() -> String:
 	return ""
 
 func _cycle_target(unit_type: String) -> int:
-	var ratio: float = float(GameData.UNIT_RATIO.get(unit_type, 0.0))
+	var ratio: float = _unit_ratio(unit_type)
 	return int(ceili(ratio * float(production_cycle)))
 
 func _advance_cycle() -> void:
@@ -643,6 +727,7 @@ func _queue_production() -> void:
 	var occupied: int = game.get_team_unit_count(team) + _queued_units_total()
 	if occupied >= GameData.UNIT_CAP:
 		return
+	var reserve_floor: float = reserve_for_build + _emergency_reserve()
 	for t in GameData.UNIT_ORDER:
 		var target: int = _cycle_target(t)
 		var type_count: int = game.count_team_units_and_queued(team, t)
@@ -654,7 +739,7 @@ func _queue_production() -> void:
 				break
 			if b.constructing or b.barracks_type != t or not b.queue_units.is_empty():
 				continue
-			if available - cost < reserve_for_build:
+			if available - cost < reserve_floor:
 				continue
 			if game.queue_unit(b, t):
 				available -= cost
@@ -666,6 +751,7 @@ func _strategy_build() -> void:
 	reserve_for_build = 0.0
 	build_note = ""
 	var resources: float = float(game.team_resources.get(team, 0.0))
+	var spendable: float = maxf(0.0, resources - _emergency_reserve())
 	# Multiple buildings may be under construction at once. The old single-project
 	# gate made the AI wait for each barracks to finish before starting the next,
 	# which caused it to pile up resources whenever it also had a tactical ping or
@@ -677,7 +763,7 @@ func _strategy_build() -> void:
 	if not defend_ping.is_empty():
 		var tower_cost: float = game.building_cost("tower")
 		reserve_for_build = tower_cost
-		if resources >= tower_cost:
+		if spendable >= tower_cost:
 			var tower_site: Vector2i = Vector2i(int(defend_ping.get("site_x", -1)), int(defend_ping.get("site_y", -1)))
 			if tower_site.x < 0:
 				tower_site = _find_tower_site(defend_ping["pos"])
@@ -697,7 +783,7 @@ func _strategy_build() -> void:
 	var prod: Dictionary = _accepted_ping("production")
 	if not prod.is_empty():
 		var barracks_cost: float = game.building_cost("barracks")
-		if resources >= barracks_cost:
+		if spendable >= barracks_cost:
 			var bt: String = String(prod["barracks_type"])
 			var site: Vector2i = Vector2i(int(prod.get("site_x", -1)), int(prod.get("site_y", -1)))
 			if site.x < 0:
@@ -718,7 +804,7 @@ func _strategy_build() -> void:
 	var expand: Dictionary = _accepted_ping("expand")
 	if not expand.is_empty():
 		var hq_cost: float = game.building_cost("hq")
-		if resources >= hq_cost:
+		if spendable >= hq_cost:
 			var ci: int = int(expand.get("cluster_index", -1))
 			var hq_site: Vector2i = _find_expansion_site(ci)
 			var built_hq: Building = _place_hq(hq_site, int(expand["id"]))
@@ -750,7 +836,7 @@ func _strategy_build() -> void:
 	var missing: String = _missing_desired_barracks_type()
 	if missing != "":
 		var barracks_cost: float = game.building_cost("barracks")
-		if resources >= barracks_cost:
+		if spendable >= barracks_cost:
 			var site: Vector2i = _find_barracks_site(missing)
 			if site.x >= 0:
 				var barracks: Building = _place_barracks(missing, site, 0)
@@ -762,7 +848,7 @@ func _strategy_build() -> void:
 
 	if _tower_count() < wanted_towers:
 		var tower_cost: float = game.building_cost("tower")
-		if resources >= tower_cost:
+		if spendable >= tower_cost:
 			var site: Vector2i = _find_tower_site(_base_front())
 			if site.x >= 0:
 				var tower: Building = _place_tower(site)
@@ -777,7 +863,7 @@ func _strategy_build() -> void:
 		if hq != null:
 			var upgrade_cost: float = hq.get_next_upgrade_cost()
 			if upgrade_cost > 0.0:
-				if resources >= upgrade_cost:
+				if spendable >= upgrade_cost:
 					if game.start_hq_upgrade(hq):
 						spent_economy += upgrade_cost
 						build_note = "总部升级中"
@@ -787,11 +873,11 @@ func _strategy_build() -> void:
 					build_note = "攒钱升级总部"
 					return
 
-	if planned_army >= EXPAND_POWER_MIN and _own_barracks_total() >= 4 and game.get_team_hqs(team).size() < MAX_HQ_TARGET:
+	if planned_army >= _expand_min() and _own_barracks_total() >= 4 and game.get_team_hqs(team).size() < _max_hq_target():
 		var ci: int = _pick_expansion_cluster()
 		if ci >= 0:
 			var hq_cost: float = game.building_cost("hq")
-			if resources >= hq_cost:
+			if spendable >= hq_cost:
 				var site: Vector2i = _find_expansion_site(ci)
 				if site.x >= 0:
 					var hq: Building = _place_hq(site, 0)
@@ -1261,8 +1347,9 @@ func receive_ping(type: String, pos: Vector3, automatic: bool = false) -> Dictio
 	}
 	if type == "production":
 		ping["barracks_type"] = _first_missing_type()
-	ping["marker_visible"] = game.visual_enabled
-	game.spawn_ping_marker(id, pos, GameData.PING_PENDING_COLOR, true, type)
+	ping["marker_visible"] = game.visual_enabled and _is_friendly_commander()
+	if _is_friendly_commander():
+		game.spawn_ping_marker(id, pos, GameData.PING_PENDING_COLOR, true, type)
 	pings_by_id[id] = ping
 	if automatic:
 		game.add_log("AI 自动下令：%s" % GameData.ping_label(type))
@@ -1289,11 +1376,11 @@ func cancel_ping(id: int) -> void:
 
 func _force_sufficient_for_attack() -> bool:
 	var units: Array[Unit] = _field_units()
-	if units.size() < ATTACK_POWER_MIN:
+	if units.size() < _attack_min():
 		return false
 	if _enemy_intel_ready():
-		return army_power >= maxf(enemy_power_estimate, 1.0) * ATTACK_RATIO
-	return units.size() >= DOOM_PUSH_ARMY
+		return army_power >= maxf(enemy_power_estimate, 1.0) * _attack_ratio()
+	return units.size() >= _doom_push_army()
 
 func _auto_retreat_if_understrength() -> void:
 	if game_over:
@@ -1380,7 +1467,7 @@ func _decide_ping(ping: Dictionary) -> void:
 		ping["marker_remove_at"] = sim_time + REJECT_MARKER_TIME
 		game.set_ping_color(int(ping["id"]), GameData.PING_REJECTED_COLOR)
 		game.add_log("拒绝指令：%s（%s）" % [GameData.ping_label(String(ping["type"])), String(ping["reason"])])
-		_announce("不行，%s" % String(ping["reason"]), "annoyed", "speech")
+		_announce("不行，这个指令现在执行不了。", "annoyed", "speech")
 		return
 	var type: String = String(ping["type"])
 	if active_pings.has(type):
@@ -1442,7 +1529,7 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 				return {"ok": false, "reason": "那里还在敌方控制下，先打下来再说"}
 			if _find_expansion_site(ci).x < 0:
 				return {"ok": false, "reason": "那里没有能放下总部的空地"}
-			if game.get_team_hqs(team).size() >= MAX_HQ_TARGET:
+			if game.get_team_hqs(team).size() >= _max_hq_target():
 				return {"ok": false, "reason": "总部已经够多了"}
 			return {"ok": true, "cluster_index": ci}
 		"defend":
@@ -1674,7 +1761,7 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 	var rally_active: bool = not _accepted_ping("rally").is_empty()
 	if squad_state == "attacking" and not squad_manual and not squad_units.is_empty():
 		var enemy_est: float = maxf(enemy_power_estimate, 1.0)
-		if _enemy_intel_ready() and army_power < enemy_est * RETREAT_RATIO:
+		if _enemy_intel_ready() and army_power < enemy_est * _retreat_ratio():
 			_cancel_auto_squad("敌众我寡")
 			_attack_cooldown_until = sim_time + ATTACK_RETRY_COOLDOWN
 			_last_attack_retreat_time = sim_time
@@ -1689,11 +1776,11 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 	# automatic attack from the gathered troops; only an actual base attack
 	# overrides the rally destination (handled by base_threat in _choose_goal).
 	if rally_active:
-		if auto_attack_enabled and sim_time >= _attack_cooldown_until and staging.size() >= ATTACK_POWER_MIN:
+		if auto_attack_enabled and sim_time >= _attack_cooldown_until and staging.size() >= _attack_min():
 			var rally_enemy_est: float = maxf(enemy_power_estimate, 1.0)
 			var rally_intel_ready: bool = _enemy_intel_ready()
-			var rally_blind_push: bool = not rally_intel_ready and planned_army >= DOOM_PUSH_ARMY
-			if (rally_intel_ready or rally_blind_push) and army_power >= rally_enemy_est * ATTACK_RATIO:
+			var rally_blind_push: bool = not rally_intel_ready and planned_army >= _doom_push_army()
+			if (rally_intel_ready or rally_blind_push) and army_power >= rally_enemy_est * _attack_ratio():
 				if _begin_auto_attack(_known_enemy_base()):
 					return _make_goal("attack", squad_target, "auto", "从集结点主动进攻")
 		return _make_goal("gather", rally_point, "auto", "长期集结待命")
@@ -1704,15 +1791,15 @@ func _normal_goal(own_base: Vector3) -> Dictionary:
 		return _make_goal("gather", _retreat_point(units), "auto", "敌军来袭，依托防御塔防守")
 	# Right before a wave, do not march out with a small army. A full doom push may
 	# ignore the timer and race the next wave to the enemy headquarters.
-	if (game.next_wave_time - sim_time) < 25.0 and units.size() < DOOM_PUSH_ARMY:
+	if (game.next_wave_time - sim_time) < 25.0 and units.size() < _doom_push_army():
 		return _make_goal("gather", _retreat_point(units), "auto", "敌军来袭，依托防御塔防守")
 	var intel_ready: bool = _enemy_intel_ready()
 	# A full army may commit even without fresh intel. Otherwise a stale scout
 	# sighting can freeze the game at the unit cap while waves only grow stronger.
-	var blind_push: bool = not intel_ready and planned_army >= DOOM_PUSH_ARMY
-	if auto_attack_enabled and sim_time >= _attack_cooldown_until and staging.size() >= ATTACK_POWER_MIN and (intel_ready or blind_push):
+	var blind_push: bool = not intel_ready and planned_army >= _doom_push_army()
+	if auto_attack_enabled and sim_time >= _attack_cooldown_until and staging.size() >= _attack_min() and (intel_ready or blind_push):
 		var enemy_est: float = maxf(enemy_power_estimate, 1.0)
-		if army_power >= enemy_est * ATTACK_RATIO:
+		if army_power >= enemy_est * _attack_ratio():
 			if _begin_auto_attack(_known_enemy_base()):
 				return _make_goal("attack", squad_target, "auto", "兵力已成军，强行推进" if blind_push else "战力占优，主动进攻")
 	# Capture a neutral special point when we have a small army and no better target.
@@ -1840,7 +1927,7 @@ func _announce_accept(ping: Dictionary) -> void:
 		"expand":
 			_announce("收到，准备往这里扩张。", "neutral", "speech")
 		"production":
-			_announce("收到，补建%s兵营。" % GameData.unit_label(String(ping.get("barracks_type", ""))), "neutral", "speech")
+			_announce("收到，开始补建兵营。", "neutral", "speech")
 		"all_in":
 			_announce("收到，全员进攻这里！后续部队也会投入进攻。", "confident", "speech")
 
@@ -1948,8 +2035,9 @@ func _on_attack_ping_accepted(ping: Dictionary) -> void:
 		other["pos"] = pos
 		if bool(other.get("marker", false)):
 			game.remove_ping_marker(int(other["id"]))
-		other["marker"] = true
-		game.spawn_ping_marker(int(other["id"]), pos, GameData.PING_ACCEPTED_COLOR, true, other_type)
+		other["marker"] = _is_friendly_commander()
+		if _is_friendly_commander():
+			game.spawn_ping_marker(int(other["id"]), pos, GameData.PING_ACCEPTED_COLOR, true, other_type)
 
 func _on_retreat_ping_accepted(ping: Dictionary) -> void:
 	var group: Array[Unit] = []
@@ -2000,7 +2088,7 @@ func _cancel_auto_squad(reason: String) -> void:
 
 func _begin_auto_attack(target: Vector3) -> bool:
 	var formed: Array[Unit] = _staging_units()
-	if formed.size() < ATTACK_POWER_MIN:
+	if formed.size() < _attack_min():
 		return false
 	squad_ids.clear()
 	for unit in formed:
@@ -2273,11 +2361,11 @@ func _announce(text: String, mood: String, kind: String) -> void:
 	if kind == "speech" and not game.visual_enabled:
 		# Headless tests still get useful transcripts without spamming.
 		pass
-	var entry: Dictionary = {"time": sim_time, "text": text, "mood": mood, "kind": kind}
+	var entry: Dictionary = {"time": sim_time, "text": text, "mood": mood, "kind": kind, "team": team}
 	transcript.append(entry)
 	if transcript.size() > TRANSCRIPT_MAX:
 		transcript.pop_front()
-	ai_event.emit(kind, {"text": text, "mood": mood, "time": sim_time})
+	ai_event.emit(kind, {"text": text, "mood": mood, "time": sim_time, "team": team})
 	if game != null:
 		game.add_log(text)
 
@@ -2290,6 +2378,9 @@ func _record(text: String, mood: String = "neutral") -> void:
 
 func _sync_self_marker() -> void:
 	if game == null or game_over:
+		return
+	if not _is_friendly_commander():
+		_remove_self_marker()
 		return
 	var mode: String = String(current_goal.get("mode", ""))
 	var show: bool = mode in ["attack", "defend", "split_defend", "base_trade", "retreat", "capture_special"]

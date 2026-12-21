@@ -60,6 +60,20 @@ var _voice_native_watch_text: String = ""
 var _voice_native_watch_mood: String = "neutral"
 var _voice_native_verified: bool = false
 var _voice_native_failed: bool = false
+var _voice_player: AudioStreamPlayer = null
+var _voice_clip_cache: Dictionary = {}
+var _voice_queue: Array[Dictionary] = []
+var _voice_queue_playing: bool = false
+var _bound_ai_connections: Array[Dictionary] = []
+var personality_button: Button = null
+var personality_tag_label: Label = null
+var personality_overlay: Control = null
+var personality_summary_label: Label = null
+var personality_tabs: Dictionary = {}
+var personality_tabs_row: HBoxContainer = null
+var personality_sliders: Dictionary = {}
+var personality_value_labels: Dictionary = {}
+var personality_team: int = 0
 
 var _pending_ping_type: String = ""
 var _notice_text: String = ""
@@ -148,12 +162,18 @@ func _ready() -> void:
 	_build_dev_panel()
 	_build_subtitle()
 	_build_help_overlay()
+	_build_personality_overlay()
 	_build_result_overlay()
 	_build_start_overlay()
 	_build_selection_panel()
 	_build_overlay_canvas()
 	_rebuild_command_target_buttons()
-	_detect_voice()
+	_voice_id = "clips"
+	_voice_backend = "clips"
+	_voice_player = AudioStreamPlayer.new()
+	_voice_player.name = "AIVoicePlayer"
+	add_child(_voice_player)
+	_voice_player.finished.connect(_on_voice_finished)
 	_update_voice_button()
 	_update_status_label()
 	set_process(true)
@@ -554,17 +574,23 @@ func _build_sidebar() -> void:
 	sidebar_team_label = _label("银溪城邦", 12, C_ACCENT)
 	sidebar_team_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sidebar_team_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	personality_button = _button("性格", Vector2(56.0, 26.0), 12)
+	personality_button.tooltip_text = "调整当前 AI 的性格参数（进攻、扩张、应急储备、出兵配比）"
+	personality_button.pressed.connect(toggle_personality_panel)
 	voice_button = _button("语音 开", Vector2(78.0, 26.0), 12)
 	voice_button.toggle_mode = true
 	voice_button.button_pressed = true
 	voice_button.toggled.connect(_on_voice_toggled)
 	header.add_child(title)
 	header.add_child(sidebar_team_label)
+	header.add_child(personality_button)
 	header.add_child(voice_button)
 	column.add_child(header)
 
 	var tagline: Label = _label("你只给意图。运营、造兵、侦察、攻防与微操，我来。", 12, C_DIM, true)
 	column.add_child(tagline)
+	personality_tag_label = _label("", 11, C_DIM, true)
+	column.add_child(personality_tag_label)
 
 	var goal_heading: Label = _section_heading("当前目标")
 	column.add_child(goal_heading)
@@ -711,7 +737,7 @@ func _build_help_overlay() -> void:
 	body.add_theme_font_size_override("normal_font_size", 15)
 	body.add_theme_font_size_override("bold_font_size", 15)
 	body.add_theme_color_override("default_color", C_TEXT)
-	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。指令面板上方可切换指挥对象（所有AI / 单个盟友）。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位、建筑、资源点和特殊中立点查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方（含盟友）全部总部被毁。\n2 名 AI 盟友协同作战，对抗 1 名敌方 AI 指挥官。[/color]"
+	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。指令面板上方可切换指挥对象（所有AI / 单个盟友）。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位、建筑、资源点和特殊中立点查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n[color=#ffd27a]性格[/color] 右上角「性格」按钮可实时调整盟友 AI 的进攻意愿、扩张意愿、应急资源和出兵配比（敌方不可调整）\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方（含盟友）全部总部被毁。\n2 名 AI 盟友协同作战，对抗 1 名敌方 AI 指挥官。[/color]"
 	column.add_child(body)
 	var button_row: HBoxContainer = HBoxContainer.new()
 	button_row.alignment = BoxContainer.ALIGNMENT_END
@@ -822,7 +848,7 @@ func _build_start_overlay() -> void:
 	var cards: Array[Array] = [
 		["8 种战略指令", "在指令栏上方选择指挥对象（所有AI / 单个盟友）。\n进攻 · 全员 · 防守 · 集结 · 撤退 · 侦察 · 扩张 · 产能\n左键地图落点，右键取消；指令会显示接受或拒绝理由。"],
 		["编队波次", "进攻和撤退按已编队部队执行；集结指令会保留到取消，新兵优先前往集结点，已出发的编队不受影响。"],
-		["AI 自主运营", "经济、造兵、侦察、攻防、回防、换家与特殊点全部自行决策，人类不能直接微操。"],
+		["AI 自主运营", "经济、造兵、侦察、攻防、回防、换家与特殊点全部自行决策，人类不能直接微操。右上角「性格」可调整盟友 AI 的进攻、扩张、应急资源与出兵配比。"],
 		["读图与选中", "左键点选或拖框查看任意阵营的单位、建筑、资源点和特殊点；选中时显示射程/汲取范围虚线，不影响 AI。WASD、屏幕边缘、滚轮可移动镜头。"],
 	]
 	for card_data in cards:
@@ -1117,15 +1143,26 @@ func _unit_mode_label(mode: String) -> String:
 # ---------------------------------------------------------------------------
 
 func bind_game(p_game: Game) -> void:
-	if _bound_ai != null and _bound_ai.ai_event.is_connected(_on_ai_event):
-		_bound_ai.ai_event.disconnect(_on_ai_event)
+	for connection in _bound_ai_connections:
+		var ai: AICommander = connection["ai"]
+		var callback: Callable = connection["callable"]
+		if is_instance_valid(ai) and ai.ai_event.is_connected(callback):
+			ai.ai_event.disconnect(callback)
+	_bound_ai_connections.clear()
 	game = p_game
 	_bound_ai = null
 	command_target_team = -1
 	if game != null and game.ai != null:
 		_bound_ai = game.ai
-		_bound_ai.ai_event.connect(_on_ai_event)
+		for team_id in game.get_friendly_ai_teams():
+			var commander: AICommander = game.get_ai_for_team(team_id)
+			if commander == null:
+				continue
+			var bound_callback: Callable = _on_ai_event.bind(team_id)
+			commander.ai_event.connect(bound_callback)
+			_bound_ai_connections.append({"ai": commander, "callable": bound_callback})
 	_rebuild_command_target_buttons()
+	_update_voice_button()
 	if minimap != null:
 		minimap.bind_game(game)
 	_ping_status_cache.clear()
@@ -1134,6 +1171,7 @@ func bind_game(p_game: Game) -> void:
 	_result_shown = false
 	result_overlay.visible = false
 	help_overlay.visible = false
+	personality_overlay.visible = false
 	start_overlay.visible = false
 	clear_selection()
 	_selection_timer = 0.25
@@ -1150,8 +1188,10 @@ func bind_game(p_game: Game) -> void:
 func _intro_dialogue() -> void:
 	if game == null or game.game_over:
 		return
+	if subtitle_speaker != null:
+		subtitle_speaker.text = "AI 副官"
 	show_subtitle("AI 副官已就位。你只给意图，运营、造兵和微操交给我。", "confident")
-	_speak("AI 副官已就位。你只给意图，运营、造兵和微操交给我。", "confident")
+	_speak("AI 副官已就位。你只给意图，运营、造兵和微操交给我。", "confident", 0)
 
 func _process(delta: float) -> void:
 	if _voice_probe_pending:
@@ -1236,6 +1276,14 @@ func _refresh_side() -> void:
 	goal_label.text = goal_text
 	build_note_label.text = "建设：" + ai.get_build_note()
 	plan_label.text = "计划兵力 %d · 生产周期 %d/6 · 储备 %d" % [ai.planned_army, ai.production_cycle, int(ai.reserve_for_build)]
+	if personality_tag_label != null:
+		var char_power = ai.get_personality()
+		personality_tag_label.text = "性格 %s · 攻 %d 扩 %d 储 %d" % [
+			ai.get_personality_title(),
+			int(round(float(char_power.get("aggression", 0.0)))),
+			int(round(float(char_power.get("expansion", 0.0)))),
+			int(round(float(char_power.get("emergency_reserve", 0.0)))),
+		]
 	comp_label.text = "部队：" + _composition_text(_display_team_ids())
 	if ai.enemy_power_known:
 		intel_label.text = "敌情：已侦察 · 估算战力 %s · 单位 %d / 建筑 %d" % [
@@ -1503,16 +1551,15 @@ func show_subtitle(text: String, mood: String = "neutral") -> void:
 	subtitle_panel.visible = true
 	_subtitle_time_left = clampf(3.0 + float(text.length()) * 0.09, 3.5, 10.0)
 
-func _on_ai_event(kind: String, payload: Dictionary) -> void:
+func _on_ai_event(kind: String, payload: Dictionary, source_team: int) -> void:
 	if kind != "speech" and kind != "warning":
 		return
 	var text: String = String(payload.get("text", ""))
 	var mood: String = String(payload.get("mood", "neutral"))
+	if subtitle_speaker != null:
+		subtitle_speaker.text = GameData.team_name(source_team)
 	show_subtitle(text, mood)
-	if kind == "warning":
-		_speak(text, mood)
-	elif kind == "speech":
-		_speak(text, mood)
+	_speak(text, mood, source_team)
 
 func _detect_voice() -> void:
 	_voice_id = ""
@@ -1587,27 +1634,12 @@ func _update_voice_probe(delta: float) -> void:
 	_update_voice_button()
 
 func _update_voice_button() -> void:
-	if _voice_probe_pending:
-		_voice_enabled = false
-		voice_button.set_pressed_no_signal(false)
-		voice_button.disabled = true
-		voice_button.text = "语音检测中"
-		voice_button.tooltip_text = "正在检测可用的中文系统语音…"
+	if voice_button == null:
 		return
-	if _voice_id == "":
-		_voice_enabled = false
-		voice_button.set_pressed_no_signal(false)
-		voice_button.disabled = true
-		voice_button.text = "语音不可用"
-		voice_button.tooltip_text = "当前环境没有可用的中文语音，字幕仍会显示。"
-	else:
-		voice_button.disabled = false
-		voice_button.set_pressed_no_signal(_voice_enabled)
-		voice_button.text = "语音 开" if _voice_enabled else "语音 关"
-		if _voice_native_failed and _voice_backend == "sapi":
-			voice_button.tooltip_text = "系统原生语音无响应，已切换 SAPI 备用语音。若仍无声，请检查 Windows 的语音与默认播放设备。"
-		else:
-			voice_button.tooltip_text = "开/关 AI 语音播报（字幕始终显示）"
+	voice_button.disabled = false
+	voice_button.set_pressed_no_signal(_voice_enabled)
+	voice_button.text = "语音 开" if _voice_enabled else "语音 关"
+	voice_button.tooltip_text = "开/关 AI 语音（两名友方 AI 使用不同音色与语气；字幕始终显示）"
 
 func _on_voice_toggled(pressed: bool) -> void:
 	_voice_enabled = pressed
@@ -1617,36 +1649,84 @@ func _on_voice_toggled(pressed: bool) -> void:
 
 func _stop_voice() -> void:
 	_voice_native_watch = false
-	if _voice_backend == "sapi":
-		if _voice_process_id > 0 and OS.is_process_running(_voice_process_id):
-			OS.kill(_voice_process_id)
-		_voice_process_id = -1
-	elif _voice_backend == "display" and not OS.has_feature("web"):
-		DisplayServer.tts_stop()
+	_voice_native_watch_time = 0.0
+	_voice_queue.clear()
+	_voice_queue_playing = false
+	if _voice_player != null and _voice_player.playing:
+		_voice_player.stop()
 
-func _speak(text: String, mood: String = "neutral") -> void:
-	if not _voice_enabled or _voice_id == "":
+func _speak(text: String, mood: String = "neutral", team_id: int = 0) -> void:
+	if not _voice_enabled or _voice_player == null:
 		return
-	if _voice_backend == "sapi":
-		_speak_sapi(text, mood)
+	if DisplayServer.get_name() == "headless":
 		return
-	var rate: float = 1.0
+	if game != null and not game.visual_enabled:
+		return
+	var stream: AudioStream = _load_voice_clip(team_id, text)
+	if stream == null:
+		return
+	_voice_queue.append({"stream": stream, "mood": mood, "team": team_id})
+	if _voice_queue.size() > 8:
+		_voice_queue.resize(8)
+	_play_next_voice()
+
+func _voice_clip_path(team_id: int, text: String) -> String:
+	if team_id == 0:
+		return "res://assets/voice/team0/%s.mp3" % text.sha256_text().substr(0, 16)
+	if team_id == 3:
+		return "res://assets/voice/team3/%s.mp3" % text.sha256_text().substr(0, 16)
+	return ""
+
+func _load_voice_clip(team_id: int, text: String) -> AudioStream:
+	var path: String = _voice_clip_path(team_id, text)
+	if path == "":
+		return null
+	if _voice_clip_cache.has(path):
+		return _voice_clip_cache[path]
+	if not FileAccess.file_exists(path):
+		_voice_clip_cache[path] = null
+		return null
+	var file: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return null
+	var data: PackedByteArray = file.get_buffer(file.get_length())
+	file.close()
+	var stream: AudioStreamMP3 = AudioStreamMP3.new()
+	var loaded: AudioStreamMP3 = stream.load_from_buffer(data) as AudioStreamMP3
+	if loaded == null:
+		_voice_clip_cache[path] = null
+		return null
+	_voice_clip_cache[path] = loaded
+	return loaded
+
+func _voice_pitch_for(team_id: int, mood: String) -> float:
+	var base: float = 0.94 if team_id == 0 else 1.07
+	var mood_factor: float = 0.98
 	match mood:
 		"warning":
-			rate = 1.12
+			mood_factor = 1.07
 		"confident":
-			rate = 1.04
+			mood_factor = 1.01
 		"annoyed":
-			rate = 1.15
+			mood_factor = 1.10
 		"sad":
-			rate = 0.92
-	_utterance_id += 1
-	DisplayServer.tts_speak(text, _voice_id, 85, 1.0, rate, _utterance_id, true)
-	if not _voice_native_verified:
-		_voice_native_watch = true
-		_voice_native_watch_time = 0.75
-		_voice_native_watch_text = text
-		_voice_native_watch_mood = mood
+			mood_factor = 0.92
+		"happy":
+			mood_factor = 1.03
+	return clampf(base * mood_factor, 0.7, 1.4)
+
+func _play_next_voice() -> void:
+	if _voice_queue_playing or _voice_queue.is_empty() or _voice_player == null:
+		return
+	var item: Dictionary = _voice_queue.pop_front()
+	_voice_player.stream = item["stream"]
+	_voice_player.pitch_scale = _voice_pitch_for(int(item["team"]), String(item["mood"]))
+	_voice_player.play()
+	_voice_queue_playing = true
+
+func _on_voice_finished() -> void:
+	_voice_queue_playing = false
+	_play_next_voice()
 
 func _update_voice_watch(delta: float) -> void:
 	if not _voice_native_watch:
@@ -1757,12 +1837,193 @@ func _update_status_label() -> void:
 		status_label.add_theme_color_override("font_color", C_DIM)
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# AI personality editor
+# ---------------------------------------------------------------------------
+
+func _build_personality_overlay() -> void:
+	personality_overlay = Control.new()
+	personality_overlay.name = "PersonalityOverlay"
+	personality_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	personality_overlay.visible = false
+	ui_root.add_child(personality_overlay)
+	_full_rect(personality_overlay)
+	var dim: ColorRect = ColorRect.new()
+	dim.color = Color(0.0, 0.0, 0.0, 0.70)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	personality_overlay.add_child(dim)
+	_full_rect(dim)
+	var center: CenterContainer = CenterContainer.new()
+	personality_overlay.add_child(center)
+	_full_rect(center)
+	var panel: PanelContainer = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(760.0, 0.0)
+	_apply_panel(panel, C_PANEL, C_ACCENT, 12, 22, 18)
+	center.add_child(panel)
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 8)
+	panel.add_child(column)
+	column.add_child(_label("AI 性格参数", 25, C_GOLD, true))
+	var hint: Label = _label("选择一名友方 AI，拖动滑杆即可在当前对局中实时调整它的决策。敌方 AI 的性格不可调整。", 13, C_DIM, true)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(hint)
+	personality_tabs_row = HBoxContainer.new()
+	personality_tabs_row.name = "PersonalityTabs"
+	personality_tabs_row.add_theme_constant_override("separation", 8)
+	column.add_child(personality_tabs_row)
+	personality_summary_label = _label("", 13, C_TEXT, true)
+	personality_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(personality_summary_label)
+	column.add_child(_separator())
+	column.add_child(_section_heading("决策倾向"))
+	_add_personality_slider(column, "aggression", "进攻意愿（越高越好战）", 0.0, 100.0, 1.0)
+	_add_personality_slider(column, "expansion", "扩张意愿（越高越早扩张）", 0.0, 100.0, 1.0)
+	_add_personality_slider(column, "emergency_reserve", "应急资源（保留资金）", 0.0, 300.0, 5.0)
+	column.add_child(_section_heading("出兵配比（权重 0–6）"))
+	for unit_type in GameData.UNIT_ORDER:
+		_add_personality_slider(column, "ratio:" + String(unit_type), GameData.unit_label(String(unit_type)), 0.0, 6.0, 1.0)
+	var footer: HBoxContainer = HBoxContainer.new()
+	var tip: Label = _label("参数立即生效。按 Esc 或点击「关闭」返回战场。", 12, C_DIM, true)
+	tip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	footer.add_child(tip)
+	var close_button: Button = _button("关闭", Vector2(100.0, 36.0), 14)
+	close_button.pressed.connect(close_personality_panel)
+	footer.add_child(close_button)
+	column.add_child(footer)
+
+func _add_personality_slider(parent: VBoxContainer, key: String, title: String, min_value: float, max_value: float, step: float) -> void:
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var name_label: Label = _label(title, 14, C_TEXT, true)
+	name_label.custom_minimum_size = Vector2(220.0, 24.0)
+	row.add_child(name_label)
+	var slider: HSlider = HSlider.new()
+	slider.min_value = min_value
+	slider.max_value = max_value
+	slider.step = step
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.custom_minimum_size = Vector2(300.0, 24.0)
+	slider.value_changed.connect(_on_personality_slider_changed.bind(key))
+	row.add_child(slider)
+	var value_label: Label = _label("", 13, C_ACCENT, true)
+	value_label.custom_minimum_size = Vector2(48.0, 24.0)
+	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(value_label)
+	parent.add_child(row)
+	personality_sliders[key] = slider
+	personality_value_labels[key] = value_label
+
+func _personality_tab_options() -> Array[int]:
+	var result: Array[int] = []
+	if game == null:
+		return result
+	for team_id in game.get_friendly_ai_teams():
+		if game.get_ai_for_team(team_id) != null:
+			result.append(team_id)
+	return result
+
+func _rebuild_personality_tabs() -> void:
+	if personality_tabs_row == null:
+		return
+	for child in personality_tabs_row.get_children():
+		personality_tabs_row.remove_child(child)
+		child.queue_free()
+	personality_tabs.clear()
+	for team_id in _personality_tab_options():
+		var tab: Button = _button(GameData.team_name(team_id), Vector2(160.0, 34.0), 14)
+		tab.toggle_mode = true
+		tab.pressed.connect(_on_personality_tab_pressed.bind(team_id))
+		personality_tabs_row.add_child(tab)
+		personality_tabs[team_id] = tab
+
+func toggle_personality_panel() -> void:
+	if is_personality_open():
+		close_personality_panel()
+	else:
+		open_personality_panel()
+
+func open_personality_panel() -> void:
+	if game == null or personality_overlay == null:
+		return
+	var teams: Array[int] = _personality_tab_options()
+	if teams.is_empty():
+		return
+	if not teams.has(personality_team):
+		personality_team = teams[0]
+	if teams.has(command_target_team):
+		personality_team = command_target_team
+	clear_selection()
+	_rebuild_personality_tabs()
+	_refresh_personality_panel()
+	personality_overlay.visible = true
+	personality_overlay.move_to_front()
+	help_toggled.emit(true)
+
+func close_personality_panel() -> void:
+	if not is_personality_open():
+		return
+	personality_overlay.visible = false
+	help_toggled.emit(false)
+
+func is_personality_open() -> bool:
+	return personality_overlay != null and personality_overlay.visible
+
+func _on_personality_tab_pressed(team_id: int) -> void:
+	personality_team = team_id
+	_refresh_personality_panel()
+
+func _refresh_personality_panel() -> void:
+	if game == null:
+		return
+	var ai: AICommander = game.get_ai_for_team(personality_team)
+	if ai == null:
+		return
+	var p: Dictionary = ai.get_personality()
+	for key in personality_sliders.keys():
+		var slider: HSlider = personality_sliders[key]
+		var value_label: Label = personality_value_labels[key]
+		var key_s: String = String(key)
+		if key_s.begins_with("ratio:"):
+			var ratio_value: float = ai._unit_ratio(key_s.substr(6))
+			slider.set_value_no_signal(ratio_value)
+			value_label.text = "%.1f" % ratio_value
+		else:
+			var raw_value: float = float(p.get(key_s, 0.0))
+			slider.set_value_no_signal(raw_value)
+			value_label.text = "%d" % int(round(raw_value))
+	personality_summary_label.text = "性格风格：%s ｜ %s" % [ai.get_personality_title(), ai.get_personality_summary()]
+	for team_key in personality_tabs.keys():
+		var tab: Button = personality_tabs[team_key]
+		var selected: bool = int(team_key) == personality_team
+		tab.button_pressed = selected
+		tab.add_theme_color_override("font_color", Color.WHITE if selected else C_DIM)
+
+func _on_personality_slider_changed(value: float, key: String) -> void:
+	if game == null:
+		return
+	var ai: AICommander = game.get_ai_for_team(personality_team)
+	if ai == null:
+		return
+	var key_s: String = String(key)
+	var value_label: Label = personality_value_labels[key]
+	if key_s.begins_with("ratio:"):
+		ai.set_unit_ratio(key_s.substr(6), value)
+		value_label.text = "%.1f" % value
+	else:
+		ai.set_personality_value(key_s, value)
+		value_label.text = "%d" % int(round(value))
+	personality_summary_label.text = "性格风格：%s ｜ %s" % [ai.get_personality_title(), ai.get_personality_summary()]
+	_refresh_side()
+
+# ---------------------------------------------------------------------------
 # Overlays and controls
 # ---------------------------------------------------------------------------
 
 func show_help() -> void:
 	if help_overlay.visible:
 		return
+	if is_personality_open():
+		close_personality_panel()
 	if _pending_ping_type != "":
 		_set_pending_internal("", true)
 	help_overlay.visible = true
@@ -1801,7 +2062,7 @@ func _on_start_pressed() -> void:
 	start_requested.emit()
 
 func is_modal_open() -> bool:
-	return is_help_open() or is_result_open() or is_start_menu_open()
+	return is_help_open() or is_personality_open() or is_result_open() or is_start_menu_open()
 
 func _on_pause_pressed() -> void:
 	if game != null:

@@ -30,6 +30,7 @@ var _screenshot_timer: float = 0.0
 var _screenshot_taken: bool = false
 var _shot_show_help: bool = false
 var _shot_show_dev: bool = false
+var _shot_personality: bool = false
 var _shot_ping_type: String = ""
 var _shot_ping_issued: bool = false
 var _shot_fast_forward: float = 0.0
@@ -63,6 +64,8 @@ func _ready() -> void:
 			hud.toggle_dev_panel()
 		if _shot_show_help:
 			hud.show_help()
+		if _shot_personality:
+			hud.open_personality_panel()
 		if _shot_select != "":
 			_debug_select(_shot_select)
 		if _shot_cursor != "":
@@ -71,7 +74,7 @@ func _ready() -> void:
 func _should_auto_start() -> bool:
 	if _shot_menu:
 		return false
-	return _screenshot_path != "" or _shot_fast_forward > 0.0 or _shot_result != "" or _shot_show_help or _shot_show_dev or _shot_ping_type != "" or _shot_cursor != ""
+	return _screenshot_path != "" or _shot_fast_forward > 0.0 or _shot_result != "" or _shot_show_help or _shot_show_dev or _shot_ping_type != "" or _shot_cursor != "" or _shot_personality
 
 func _on_start_requested() -> void:
 	if game == null:
@@ -91,6 +94,8 @@ func _parse_command_line() -> void:
 			_shot_menu = true
 		elif arg == "--shot-help":
 			_shot_show_help = true
+		elif arg == "--shot-personality":
+			_shot_personality = true
 		elif arg.begins_with("--shot-ping="):
 			_shot_ping_type = arg.trim_prefix("--shot-ping=")
 		elif arg.begins_with("--shot-fast-forward="):
@@ -238,6 +243,11 @@ func _handle_key(event: InputEventKey) -> void:
 			get_viewport().set_input_as_handled()
 		elif code == KEY_F1:
 			hud.show_help()
+			get_viewport().set_input_as_handled()
+		return
+	if hud.is_personality_open():
+		if code == KEY_ESCAPE:
+			hud.close_personality_panel()
 			get_viewport().set_input_as_handled()
 		return
 	if game == null:

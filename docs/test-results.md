@@ -21,9 +21,19 @@
 | 修复回归 | `--headless --path . --script tests/test_fixes.gd` | 通过：6 兵种 HP 为原值 70%、小地图旋转映射、特效定时清理与游戏结束清理、远程单位在 9.5m 处索敌成功、弱兵力自动撤退/强兵力不撤退；`failures=0` |
 | 建筑与音效回归 | `--headless --path . --script tests/test_upgrades.gd` | 通过：防御塔射程 14.0 高于火铳手 10.5×1.3 且不超过迫击炮 18.0；施工建筑初始 10% 生命并随时间增长、被摧毁不退款、建筑半径缩小 10%；AI 可同时建造多座建筑，兵营目标随兵力增至 6；程序化施工/攻击/阵亡音效库存在；`failures=0` |
 | 多 AI 垂直切片 | `--headless --path . --script tests/test_multi_ai.gd` | 通过：3 个 AI 指挥官、team 3 青岚城邦、联盟共享视野、三基地、无脚本波次、按 AI 定向的 ping 路由、选择器“所有AI/银溪/青岚”默认值与高亮上移、90 秒三 AI 各自造兵；32 项检查 `failures=0` |
+| AI 性格参数 | `--headless --path . --script tests/test_personality.gd` | 通过：默认性格、阈值换算、应急资源、敌方不可编辑、语音片段资产、敌意标记隐藏；51 项检查 `failures=0` |
 | AI 对局回归 | `--headless --path . --script tests/test_ai.gd -- <步数> <种子>` | 用于单 AI 兼容模式长局回归；结果见下节 |
 
 说明：Godot 在部分 Windows 环境会打印 `Failed to read the root certificate store`，这是引擎读取系统证书存储的提示，不影响本项目运行。脚本退出码可能因此非 0，判断游戏结果以日志中的 `GAME OVER` / `end` 行和 `failures=0` / `PASS` 为准。
+
+## AI 性格参数、预渲染语音与敌方指令隐藏轮（2026-12-21）
+
+- **AI 性格参数化**：`AICommander.personality` 保存每名指挥官的性格参数；默认值为银溪城邦「稳健统筹」（进攻 50、扩张 60、应急资源 0、基准比例 3:3:1:1:1:2）、青岚城邦「锐意进取」（68、80、40、3:4:1:1:1:2）、黑棘城邦「压迫推进」（62、50、20、4:3:1:1:1:2）。进攻意愿换算进攻倍率 `1.5→0.9`、最少出兵 `12→4`、强推兵力 `28→16`；扩张意愿换算最早扩张兵力 `28→8`、最多总部 2/3；应急资源会在非基地受威胁/防守/撤退状态下被保留，不参与常规建造与造兵；兵种比例直接决定 12 人生产周期的结构。`tests/test_personality.gd` 51 项通过。
+- **局内性格 UI**：右侧新增「性格」按钮与性格面板，只能编辑两名友方 AI；面板包含进攻意愿、扩张意愿、应急资源、六项兵种权重滑杆与实时摘要，拖动后立即回写 `AICommander` 并被下一次策略 tick/造兵读取；面板打开时暂停游戏，`Esc` 关闭。敌方 AI 的性格不可编辑。
+- **语音修复与分音色**：Windows 原生 TTS/COM SAPI 在本机自动化会话中均无法实际出声（OneCore `get_AllVoices` 错误；SAPI `Speak` 报 `0x8004503A`）；本轮改为随项目打包的预渲染中文 MP3（`assets/voice/team0`、`assets/voice/team3` 各 21 条，覆盖全部静态台词），由 `AudioStreamPlayer` 队列播放。银溪城邦与青岚城邦使用不同音色（播放音高基值 0.94/1.07）并按情绪调整音高。HUD 现在绑定两个友方 AI 的 `ai_event`，字幕显示说话者；语音关闭时停止当前配音，字幕始终保留。窗口测试确认 `AudioStreamPlayer` 进入播放状态；环境无法监听声音。
+- **敌方意图 ping 隐藏**：敌方 AI 的世界空间标记不再生成（`receive_ping`、进攻 ping 同步、`_sync_self_marker` 均按友方判定），HUD/小地图原本也只会读取友方 ping；因此玩家不会看到敌方 AI 的意图标记或指令列表。
+- **回归**：`test_personality`、`test_pings`（`t=120.2 failures=0`）、`test_ui`（全部检查通过，含性格面板相关条目）、`test_multi_ai`（32 项，`t=90.4 failures=0`）以及 `test_map`、`test_details`、`test_fixes`、`test_upgrades`、`test_fog`、`test_flow`、`test_vision`、`test_scout_avoidance` 均通过；`test_ai -- 300 42` 通过。未重新运行完整 12 种子平衡回归（多 AI 主模式仍关闭脚本波次）。
+- **截图**：`screenshots/personality.png`（局内 AI 性格参数面板）；`screenshots/multi-ai.png` 等沿用上一轮垂直切片截图，本轮只新增/重拍了与性格、语音相关的界面。
 
 ## 多 AI 垂直切片与视野/碰撞调整轮（2026-12-21）
 
@@ -196,3 +206,4 @@ TTK 变化使这组结果明显弱于之前记录；为寻找补偿区间，又�
 - 帮助面板：`screenshots/help.png`
 - 开发者面板：`screenshots/dev-panel.png`
 - 结算画面：`screenshots/result.png`
+- AI 性格参数面板：`screenshots/personality.png`

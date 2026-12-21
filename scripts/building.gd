@@ -22,6 +22,7 @@ var target_scan_timer: float = 0.0
 var atk_damage: float = 0.0
 var atk_range: float = 0.0
 var atk_interval: float = 1.2
+var vision: float = 0.0
 var visual: Node3D = null
 var status_light: MeshInstance3D = null
 var build_ring: MeshInstance3D = null
@@ -62,11 +63,13 @@ func setup(p_game: Node, p_team: int, kind: String, p_top_left: Vector2i, p_barr
 			atk_damage = float(GameData.HQ["damage"])
 			atk_range = float(GameData.HQ["range"])
 			atk_interval = float(GameData.HQ["interval"])
+			vision = GameData.HQ_VISION_RADIUS
 		"barracks":
 			max_hp = float(GameData.BARRACKS["hp"])
 			radius = float(GameData.BARRACKS["radius"])
 			build_time = float(GameData.BARRACKS["build_time"])
 			entity_label = "%s兵营" % GameData.unit_label(barracks_type)
+			vision = GameData.BUILDING_VISION_RADIUS
 		"tower":
 			max_hp = float(GameData.TOWER["hp"])
 			radius = float(GameData.TOWER["radius"])
@@ -75,6 +78,7 @@ func setup(p_game: Node, p_team: int, kind: String, p_top_left: Vector2i, p_barr
 			atk_damage = float(GameData.TOWER["damage"])
 			atk_range = float(GameData.TOWER["range"])
 			atk_interval = float(GameData.TOWER["interval"])
+			vision = GameData.BUILDING_VISION_RADIUS
 	radius *= BUILD_VISUAL_SCALE
 	if constructing:
 		hp = max_hp * BUILD_START_HP_RATIO

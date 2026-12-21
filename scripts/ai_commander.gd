@@ -21,6 +21,11 @@ const BASE_THREAT_POWER := 80.0
 const RECON_STANDOFF := 13.0
 const RECON_INTERVAL := 45.0
 const SCOUT_TASK_TIMEOUT := 65.0
+const SCOUT_AVOID_DELAY := 1.0
+const SCOUT_AVOID_REPLAN_INTERVAL := 2.5
+const SCOUT_AVOID_CELL_PENALTY := 35.0
+const SCOUT_AVOID_UNIT_MARGIN := 7.0
+const SCOUT_AVOID_TOWER_MARGIN := 9.0
 const EXPAND_CLUSTER_RADIUS := 32.0
 const MAX_HQ_TARGET := 3
 const TOWER_TARGET := 2
@@ -249,15 +254,9 @@ func _init_knowledge() -> void:
 func _update_knowledge() -> void:
 	sim_time = float(game.sim_time)
 	_update_power()
-	var seers: Array[Dictionary] = []
-	for u in game.get_team_units(team):
-		var unit: Unit = u
-		if unit.alive:
-			seers.append({"pos": unit.get_horizontal_position(), "vision": unit.vision + 1.5})
-	for b in game.get_team_buildings(team):
-		var building: Building = b
-		if building.alive:
-			seers.append({"pos": building.global_position, "vision": 11.0})
+	# Share the exact sight list with the fog of war so the commander never knows
+	# anything the player cannot see.
+	var seers: Array[Dictionary] = game.get_vision_seers(team)
 	_scan_enemy_units(seers)
 	_scan_enemy_buildings(seers)
 	_prune_memory()
@@ -997,13 +996,109 @@ func _update_scout() -> void:
 		if _dist_xz(unit.get_horizontal_position(), target_pos) <= 3.0:
 			scout_task["arrived"] = true
 			scout_task["dwell"] = 0.0
+			scout_task["avoiding"] = false
 			unit.order_hold_at(unit.get_horizontal_position())
-		elif unit.order_mode != "scout":
-			unit.order_move_to(target_pos, "scout", true)
+		else:
+			_update_scout_avoidance(unit, target_pos)
 	else:
 		scout_task["dwell"] = float(scout_task.get("dwell", 0.0)) + KNOWLEDGE_INTERVAL
 		if float(scout_task["dwell"]) >= 1.0:
 			_complete_scout_task()
+
+func _update_scout_avoidance(unit: Unit, target_pos: Vector3) -> void:
+	var threats: Array[Dictionary] = _scout_threats(unit, target_pos)
+	var threat_since: float = float(scout_task.get("threat_since", -1.0))
+	var avoiding: bool = bool(scout_task.get("avoiding", false))
+	if threats.is_empty():
+		scout_task["threat_since"] = -1.0
+		scout_task["avoiding"] = false
+		if avoiding or unit.order_mode != "scout":
+			unit.order_move_to(target_pos, "scout", true)
+		return
+	if threat_since < 0.0:
+		threat_since = sim_time
+		scout_task["threat_since"] = threat_since
+	if sim_time - threat_since < SCOUT_AVOID_DELAY:
+		# Give the scout one second of reaction time before breaking off its
+		# approach; until then it keeps the current order.
+		if not avoiding and unit.order_mode != "scout":
+			unit.order_move_to(target_pos, "scout", true)
+		return
+	var next_plan_at: float = float(scout_task.get("next_avoid_plan", 0.0))
+	if avoiding and sim_time < next_plan_at and not unit.order_path.is_empty():
+		return
+	if _order_scout_detour(unit, target_pos, threats):
+		scout_task["avoiding"] = true
+		scout_task["next_avoid_plan"] = sim_time + SCOUT_AVOID_REPLAN_INTERVAL
+	else:
+		scout_task["avoiding"] = false
+		unit.order_move_to(target_pos, "scout", true)
+
+func _order_scout_detour(unit: Unit, target_pos: Vector3, threats: Array[Dictionary]) -> bool:
+	var m: MapData = game.map_data
+	var avoid_cells: Dictionary = {}
+	for threat in threats:
+		var pos: Vector3 = threat["pos"]
+		var danger: float = float(threat["danger"])
+		var radius_cells: int = int(ceil(danger / MapData.CELL)) + 1
+		var center_cell: Vector2i = m.world_to_cell(pos)
+		for oz in range(-radius_cells, radius_cells + 1):
+			for ox in range(-radius_cells, radius_cells + 1):
+				var c: Vector2i = center_cell + Vector2i(ox, oz)
+				if not m.in_bounds(c):
+					continue
+				if _dist_xz(m.cell_to_world(c, false), pos) <= danger:
+					var ci: int = m.idx(c)
+					avoid_cells[ci] = maxf(float(avoid_cells.get(ci, 0.0)), SCOUT_AVOID_CELL_PENALTY)
+	var start: Vector2i = m.world_to_cell(unit.get_horizontal_position())
+	var goal: Vector2i = m.world_to_cell(target_pos)
+	var path: Array[Vector2i] = m.find_path(start, goal, false, false, avoid_cells)
+	if path.is_empty():
+		return false
+	var points: Array[Vector3] = []
+	for i in range(1, path.size()):
+		points.append(m.cell_to_world(path[i], false))
+	points.append(Vector3(target_pos.x, 0.0, target_pos.z))
+	unit.order_move_along(points, "scout", true)
+	return true
+
+func _scout_threats(unit: Unit, target_pos: Vector3) -> Array[Dictionary]:
+	var threats: Array[Dictionary] = []
+	var scout_pos: Vector3 = unit.get_horizontal_position()
+	var detect_radius: float = float(unit.vision) + GameData.UNIT_VISION_BONUS
+	for entry in game.units:
+		var enemy: Unit = entry as Unit
+		if enemy == null or not enemy.alive or enemy.team == team:
+			continue
+		var enemy_pos: Vector3 = enemy.get_horizontal_position()
+		if _dist_xz(scout_pos, enemy_pos) > detect_radius + enemy.radius:
+			continue
+		if _dist_to_segment_xz(enemy_pos, scout_pos, target_pos) > SCOUT_AVOID_UNIT_MARGIN + enemy.radius:
+			continue
+		threats.append({"pos": enemy_pos, "danger": 5.0 + enemy.radius})
+	for entry in game.buildings:
+		var building: Building = entry as Building
+		if building == null or not building.alive or building.team == team:
+			continue
+		if building.building_kind != "tower" or building.constructing:
+			continue
+		var tower_pos: Vector3 = building.get_horizontal_position()
+		if _dist_xz(scout_pos, tower_pos) > detect_radius + building.radius:
+			continue
+		if _dist_to_segment_xz(tower_pos, scout_pos, target_pos) > SCOUT_AVOID_TOWER_MARGIN + building.radius:
+			continue
+		threats.append({"pos": tower_pos, "danger": float(building.atk_range) + 2.0})
+	return threats
+
+func _dist_to_segment_xz(point: Vector3, a: Vector3, b: Vector3) -> float:
+	var ab := Vector2(b.x - a.x, b.z - a.z)
+	var ap := Vector2(point.x - a.x, point.z - a.z)
+	var len_sq: float = ab.length_squared()
+	if len_sq <= 0.0001:
+		return ap.length()
+	var t: float = clampf(ap.dot(ab) / len_sq, 0.0, 1.0)
+	var closest: Vector2 = ab * t
+	return (ap - closest).length()
 
 func _assign_scout(pos: Vector3, kind: String, ping_id: int, index: int) -> void:
 	var unit: Unit = _pick_scout_unit(pos)
@@ -1019,6 +1114,9 @@ func _assign_scout(pos: Vector3, kind: String, ping_id: int, index: int) -> void
 		"arrived": false,
 		"dwell": 0.0,
 		"started_at": sim_time,
+		"threat_since": -1.0,
+		"avoiding": false,
+		"next_avoid_plan": 0.0,
 	}
 	_unit_orders.erase(scout_unit_id)
 	unit.order_move_to(pos, "scout", true)

@@ -916,7 +916,7 @@ func _special_bbcode(point: SpecialPoint) -> String:
 func _unit_bbcode(unit: Unit) -> String:
 	var role: String = String(unit.stats.get("role", ""))
 	var head: String = "[font_size=15][b]%s[/b][/font_size]  [color=#9fb3c8]%s · %s[/color]" % [unit.entity_label, GameData.team_name(unit.team), role]
-	var stats_line: String = "[color=#9fb3c8]生命[/color] %d/%d   [color=#9fb3c8]攻击[/color] %.0f / %.1fs   [color=#9fb3c8]射程[/color] %.1f   [color=#9fb3c8]移速[/color] %.1f   [color=#9fb3c8]视野[/color] %.0f" % [int(unit.hp), int(unit.max_hp), unit.atk_damage, unit.atk_interval, unit.atk_range, unit.speed, unit.vision]
+	var stats_line: String = "[color=#9fb3c8]生命[/color] %d/%d   [color=#9fb3c8]攻击[/color] %.0f / %.1fs   [color=#9fb3c8]射程[/color] %.1f   [color=#9fb3c8]移速[/color] %.1f   [color=#9fb3c8]视野[/color] %.0f" % [int(unit.hp), int(unit.max_hp), unit.atk_damage, unit.atk_interval, unit.atk_range, unit.speed, unit.vision + GameData.UNIT_VISION_BONUS]
 	var state_parts: PackedStringArray = PackedStringArray()
 	state_parts.append("状态：" + _unit_mode_label(unit.order_mode))
 	state_parts.append("可对空" if unit.can_attack_air else "不可对空")
@@ -939,7 +939,7 @@ func _unit_bbcode(unit: Unit) -> String:
 func _building_bbcode(building: Building) -> String:
 	var kind_text: String = String({"hq": "总部", "barracks": "兵营", "tower": "防御塔"}.get(building.building_kind, building.building_kind))
 	var head: String = "[font_size=15][b]%s[/b][/font_size]  [color=#9fb3c8]%s · %s[/color]" % [building.entity_label, GameData.team_name(building.team), kind_text]
-	var stats_line: String = "[color=#9fb3c8]生命[/color] %d/%d" % [int(building.hp), int(building.max_hp)]
+	var stats_line: String = "[color=#9fb3c8]生命[/color] %d/%d   [color=#9fb3c8]视野[/color] %.0f" % [int(building.hp), int(building.max_hp), building.vision]
 	if building.atk_damage > 0.0:
 		stats_line += "   [color=#9fb3c8]攻击[/color] %.0f / %.1fs   [color=#9fb3c8]射程[/color] %.1f" % [building.atk_damage, building.atk_interval, building.atk_range]
 	var state_parts: PackedStringArray = PackedStringArray()

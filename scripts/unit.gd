@@ -44,6 +44,10 @@ var self_debuff_strength: float = 0.0
 
 var path: Array[Vector3] = []
 var path_index: int = 0
+# Explicit path for special orders such as a scout's threat-avoidance detour.
+# A* fallback paths still use `path`; normal group movement keeps using flow fields.
+var order_path: Array[Vector3] = []
+var order_path_index: int = 0
 var path_goal: Vector3 = Vector3.ZERO
 var repath_timer: float = 0.0
 var has_path_goal: bool = false
@@ -315,6 +319,19 @@ func order_move_to(dest: Vector3, move_mode: String = "move", pass_enemies: bool
 	clear_path()
 	repath_timer = 0.0
 
+func order_move_along(points: Array[Vector3], move_mode: String = "move", pass_enemies: bool = false) -> void:
+	if points.is_empty():
+		return
+	order_mode = move_mode
+	order_dest = Vector3(points[points.size() - 1].x, 0.0, points[points.size() - 1].z)
+	order_target = null
+	passive = pass_enemies
+	target = null
+	clear_path()
+	order_path = points.duplicate()
+	order_path_index = 0
+	repath_timer = 0.0
+
 func order_attack_move(dest: Vector3) -> void:
 	order_move_to(dest, "attack_move", false)
 
@@ -341,6 +358,8 @@ func order_hold_at(pos: Vector3) -> void:
 func clear_path() -> void:
 	path.clear()
 	path_index = 0
+	order_path.clear()
+	order_path_index = 0
 	has_path_goal = false
 
 func _process_step(dt: float) -> void:
@@ -479,6 +498,30 @@ func _move_toward(goal: Vector3, dt: float, chasing: bool) -> void:
 			global_position.x = new_pos.x
 			global_position.z = new_pos.z
 			_face_point(goal_xz)
+		return
+
+	# Special orders can attach an explicit detour (for example, a scout routing
+	# around an enemy it spotted). Follow those waypoints before falling back to
+	# the shared flow field.
+	if not chasing and not order_path.is_empty():
+		var pos_detour: Vector3 = get_horizontal_position()
+		while order_path_index < order_path.size():
+			var waypoint: Vector3 = order_path[order_path_index]
+			var to_waypoint: Vector3 = Vector3(waypoint.x - pos_detour.x, 0.0, waypoint.z - pos_detour.z)
+			var waypoint_dist: float = to_waypoint.length()
+			if waypoint_dist <= 0.1:
+				order_path_index += 1
+				continue
+			var waypoint_step: Vector3 = to_waypoint / waypoint_dist * minf(speed * dt, waypoint_dist)
+			global_position.x += waypoint_step.x
+			global_position.z += waypoint_step.z
+			_face_point(waypoint)
+			if waypoint_step.length() >= waypoint_dist - 0.001:
+				order_path_index += 1
+			break
+		if order_path_index >= order_path.size():
+			order_path.clear()
+			order_path_index = 0
 		return
 
 	# Ground orders share a flow field with every other unit heading to the same

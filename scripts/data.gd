@@ -9,7 +9,13 @@ const UNIT_CAP := 60
 const CELL_SIZE := 4.0
 const MAP_SIZE := 40
 const BASE_BUILD_RADIUS := 18.0
-const HQ_ABSORB_RADIUS := 20.0
+const HQ_ABSORB_RADIUS := 18.0
+# Vision values are base radii. Game adds UNIT_VISION_BONUS to every unit's
+# displayed vision so that both the shared fog of war and the AI's knowledge
+# use exactly the same sight radius.
+const UNIT_VISION_BONUS := 1.5
+const HQ_VISION_RADIUS := 18.0
+const BUILDING_VISION_RADIUS := 16.0
 const START_RESOURCES := 400.0
 const FIRST_WAVE_TIME := 180.0
 const WAVE_INTERVAL := 120.0
@@ -46,35 +52,35 @@ const UNITS := {
 		"name": "城邦步兵", "short": "步兵", "role": "近战前排",
 		"hp": 294.0, "damage": 14.0, "interval": 1.2, "range": 1.2,
 		"cost": 90.0, "train_time": 14.0, "speed": 3.6,
-		"vision": 9.0, "aggro": 12.0, "radius": 1.05,
+		"vision": 16.0, "aggro": 12.0, "radius": 1.05,
 		"flying": false, "can_attack_air": false, "projectile": "", "splash": 0.0,
 	},
 	"ranged": {
 		"name": "火铳手", "short": "火铳", "role": "远程持续输出",
 		"hp": 196.0, "damage": 20.0, "interval": 1.5, "range": 10.5,
 		"cost": 100.0, "train_time": 15.0, "speed": 3.4,
-		"vision": 10.0, "aggro": 9.0, "radius": 1.0,
+		"vision": 17.5, "aggro": 9.0, "radius": 1.0,
 		"flying": false, "can_attack_air": true, "projectile": "bullet", "splash": 0.0,
 	},
 	"siege": {
 		"name": "迫击炮组", "short": "迫击炮", "role": "长射程范围攻城",
 		"hp": 182.0, "damage": 40.0, "interval": 3.0, "range": 18.0,
 		"cost": 150.0, "train_time": 22.0, "speed": 2.8,
-		"vision": 10.0, "aggro": 11.0, "radius": 1.2,
+		"vision": 18.0, "aggro": 11.0, "radius": 1.2,
 		"flying": false, "can_attack_air": false, "projectile": "mortar", "splash": 3.0,
 	},
 	"scout": {
 		"name": "狼骑斥候", "short": "狼骑", "role": "高速侦察与骚扰",
 		"hp": 238.0, "damage": 16.0, "interval": 1.3, "range": 1.2,
 		"cost": 70.0, "train_time": 12.0, "speed": 5.6,
-		"vision": 13.0, "aggro": 10.0, "radius": 1.0,
+		"vision": 28.0, "aggro": 10.0, "radius": 1.0,
 		"flying": false, "can_attack_air": false, "projectile": "", "splash": 0.0,
 	},
 	"support": {
 		"name": "随军祭司", "short": "祭司", "role": "自动治疗与减益",
 		"hp": 154.0, "damage": 8.0, "interval": 1.5, "range": 9.0,
 		"cost": 110.0, "train_time": 16.0, "speed": 3.2,
-		"vision": 10.0, "aggro": 8.0, "radius": 0.95,
+		"vision": 16.5, "aggro": 8.0, "radius": 0.95,
 		"flying": false, "can_attack_air": false, "projectile": "holy", "splash": 0.0,
 		"heal": 55.0, "heal_range": 9.0, "heal_cooldown": 2.5,
 		"debuff": 0.20, "debuff_range": 8.0, "debuff_cooldown": 5.0, "debuff_duration": 4.0,
@@ -83,7 +89,7 @@ const UNITS := {
 		"name": "双足飞龙", "short": "飞龙", "role": "空军",
 		"hp": 210.0, "damage": 22.0, "interval": 1.6, "range": 6.0,
 		"cost": 140.0, "train_time": 20.0, "speed": 4.8,
-		"vision": 11.0, "aggro": 9.0, "radius": 1.15,
+		"vision": 26.0, "aggro": 9.0, "radius": 1.15,
 		"flying": true, "can_attack_air": true, "projectile": "bolt", "splash": 0.0,
 	},
 }
@@ -95,7 +101,7 @@ const TOWER := {
 
 const HQ := {
 	"name": "总部", "hp": 2000.0, "cost": 300.0, "build_time": 60.0, "radius": 3.4,
-	"damage": 16.0, "interval": 1.4, "range": 8.5,
+	"damage": 16.0, "interval": 1.4, "range": 18.0,
 	"upgrade_costs": [150.0, 250.0, 400.0], "upgrade_time": 20.0,
 }
 

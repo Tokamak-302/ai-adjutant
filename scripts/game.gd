@@ -9,8 +9,6 @@ const WAVE_INTERVAL := 120.0
 const BUILDING_GAP_CELLS := 1
 const FOG_PLANE_HEIGHT := 1.07
 const VISIBILITY_INTERVAL := 0.2
-const UNIT_VISION_BONUS := 1.5
-const BUILDING_VISION := 11.0
 const SfxManagerScript := preload("res://scripts/sfx_manager.gd")
 const FogOverlayScript := preload("res://scripts/fog_overlay.gd")
 
@@ -224,6 +222,18 @@ func _build_terrain() -> void:
 		terrain_root.add_child(crown)
 		_tree_entries.append({"cell": cell, "nodes": [trunk, crown]})
 
+func get_vision_seers(team: int) -> Array[Dictionary]:
+	var seers: Array[Dictionary] = []
+	for building_entry in buildings:
+		var building: Building = building_entry
+		if building.alive and building.team == team:
+			seers.append({"pos": building.get_horizontal_position(), "vision": float(building.vision)})
+	for unit_entry in units:
+		var unit: Unit = unit_entry
+		if unit.alive and unit.team == team:
+			seers.append({"pos": unit.get_horizontal_position(), "vision": float(unit.vision) + GameData.UNIT_VISION_BONUS})
+	return seers
+
 func _update_visibility(dt: float, force: bool = false) -> void:
 	if not force:
 		_visibility_timer += dt
@@ -233,27 +243,28 @@ func _update_visibility(dt: float, force: bool = false) -> void:
 	var fresh: PackedByteArray = PackedByteArray()
 	fresh.resize(MapData.N)
 	fresh.fill(0)
-	var seers: Array[Dictionary] = []
-	for building_entry in buildings:
-		var building: Building = building_entry
-		if building.alive and building.team == AI_TEAM:
-			seers.append({"pos": building.get_horizontal_position(), "radius": BUILDING_VISION})
-	for unit_entry in units:
-		var unit: Unit = unit_entry
-		if unit.alive and unit.team == AI_TEAM:
-			seers.append({"pos": unit.get_horizontal_position(), "radius": float(unit.vision) + UNIT_VISION_BONUS})
+	# Only visit cells inside each seer's bounding square instead of testing every
+	# map cell against every seer. With many units this is the hot path of fog.
 	var half_cells: float = float(MapData.SIZE - 1) * 0.5
-	for index in range(MapData.N):
-		var wx: float = (float(index % MapData.SIZE) - half_cells) * MapData.CELL
-		var wz: float = (float(index) / float(MapData.SIZE) - half_cells) * MapData.CELL
-		for seer in seers:
-			var pos: Vector3 = seer["pos"]
-			var dx: float = wx - pos.x
+	for seer in get_vision_seers(AI_TEAM):
+		var pos: Vector3 = seer["pos"]
+		var radius: float = float(seer["vision"])
+		var radius_sq: float = radius * radius
+		var cell_fx: float = pos.x / MapData.CELL + half_cells
+		var cell_fz: float = pos.z / MapData.CELL + half_cells
+		var min_x: int = clampi(int(floor(cell_fx - radius / MapData.CELL)), 0, MapData.SIZE - 1)
+		var max_x: int = clampi(int(floor(cell_fx + radius / MapData.CELL)), 0, MapData.SIZE - 1)
+		var min_z: int = clampi(int(floor(cell_fz - radius / MapData.CELL)), 0, MapData.SIZE - 1)
+		var max_z: int = clampi(int(floor(cell_fz + radius / MapData.CELL)), 0, MapData.SIZE - 1)
+		for cz in range(min_z, max_z + 1):
+			var wz: float = (float(cz) - half_cells) * MapData.CELL
 			var dz: float = wz - pos.z
-			var radius: float = float(seer["radius"])
-			if dx * dx + dz * dz <= radius * radius:
-				fresh[index] = 1
-				break
+			var row_base: int = cz * MapData.SIZE
+			for cx in range(min_x, max_x + 1):
+				var wx: float = (float(cx) - half_cells) * MapData.CELL
+				var dx: float = wx - pos.x
+				if dx * dx + dz * dz <= radius_sq:
+					fresh[row_base + cx] = 1
 	var changed: bool = force
 	if not changed:
 		for index in range(MapData.N):

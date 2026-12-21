@@ -59,6 +59,12 @@ var _nbr_cost: PackedFloat32Array = PackedFloat32Array()
 # instead of each detouring around nearby friendly units.
 const FLOW_CACHE_LIMIT := 48
 var _flow_cache: Dictionary = {}
+# _nearest_walkable is called by every path and flow-field query. Its BFS walks
+# outward from the requested cell, so caching the answer saved per-unit per-step
+# allocations while a squad is crossing the map. The occupancy cache is cleared
+# whenever a building footprint changes.
+var _nearest_cache: PackedInt32Array = PackedInt32Array()
+var _nearest_ignore_cache: PackedInt32Array = PackedInt32Array()
 
 func setup(map_seed: int) -> void:
 	seed_value = map_seed
@@ -69,6 +75,7 @@ func setup(map_seed: int) -> void:
 	cells.fill(GROUND)
 	occupied.fill(0)
 	no_build.fill(0)
+	_reset_nearest_caches()
 	resource_cells.clear()
 	clusters.clear()
 	special_defs.clear()
@@ -163,6 +170,7 @@ func set_footprint(kind: String, top_left: Vector2i, value: int) -> void:
 		if in_bounds(c):
 			occupied[idx(c)] = value
 	_flow_cache.clear()
+	_reset_nearest_caches()
 
 func cell_to_world(cell: Vector2i, with_height: bool = true) -> Vector3:
 	var x := (float(cell.x) - 19.5) * CELL
@@ -184,16 +192,38 @@ func world_to_cell(pos: Vector3) -> Vector2i:
 func world_to_float_cell(pos: Vector3) -> Vector2:
 	return Vector2(pos.x / CELL + 19.5, pos.z / CELL + 19.5)
 
+func _reset_nearest_caches() -> void:
+	_nearest_cache.resize(N)
+	_nearest_cache.fill(-2)
+	_nearest_ignore_cache.resize(N)
+	_nearest_ignore_cache.fill(-2)
+
 func _nearest_walkable(cell: Vector2i, ignore_occupied: bool = false) -> Vector2i:
 	var start := Vector2i(clampi(cell.x, 0, SIZE - 1), clampi(cell.y, 0, SIZE - 1))
+	var cache: PackedInt32Array = _nearest_ignore_cache if ignore_occupied else _nearest_cache
+	if cache.size() != N:
+		if ignore_occupied:
+			_nearest_ignore_cache.resize(N)
+			_nearest_ignore_cache.fill(-2)
+			cache = _nearest_ignore_cache
+		else:
+			_nearest_cache.resize(N)
+			_nearest_cache.fill(-2)
+			cache = _nearest_cache
+	var start_key: int = idx(start)
+	if cache[start_key] != -2:
+		var cached: int = cache[start_key]
+		return Vector2i(cached % SIZE, cached / SIZE) if cached >= 0 else Vector2i(-1, -1)
 	if is_walkable(start, ignore_occupied):
+		cache[start_key] = start_key
 		return start
 	var visited := PackedByteArray()
 	visited.resize(N)
 	visited.fill(0)
 	var queue: Array[Vector2i] = [start]
-	visited[idx(start)] = 1
+	visited[start_key] = 1
 	var head := 0
+	var result := Vector2i(-1, -1)
 	while head < queue.size():
 		var c: Vector2i = queue[head]
 		head += 1
@@ -206,18 +236,23 @@ func _nearest_walkable(cell: Vector2i, ignore_occupied: bool = false) -> Vector2
 				continue
 			visited[ni] = 1
 			if is_walkable(n, ignore_occupied):
-				return n
+				result = n
+				head = queue.size()
+				break
 			queue.append(n)
-	return Vector2i(-1, -1)
+	cache[start_key] = idx(result) if result.x >= 0 else -1
+	return result
 
 func nearest_walkable(cell: Vector2i, ignore_occupied: bool = false) -> Vector2i:
 	return _nearest_walkable(cell, ignore_occupied)
 
-func find_path(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false, avoid_units: bool = true) -> Array[Vector2i]:
+func find_path(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false, avoid_units: bool = true, avoid_cells: Dictionary = {}) -> Array[Vector2i]:
 	# Individual A* is terrain/building aware only. Friendly units are handled by
 	# local separation; putting them in the search grid makes groups splinter on
 	# long detours and is the main reason units used to straggle behind.
-	return _find_path_core(start_cell, goal_cell, flying, false)
+	# avoid_cells adds a cost per cell without making it impassable; scouts use it
+	# to take a detour around enemies and then rejoin their original route.
+	return _find_path_core(start_cell, goal_cell, flying, false, avoid_cells)
 
 func _build_flow_field(goal_cell: Vector2i) -> Dictionary:
 	var goal: Vector2i = _nearest_walkable(goal_cell)
@@ -301,8 +336,9 @@ func flow_goal_cell(goal_cell: Vector2i) -> Vector2i:
 
 func clear_flow_cache() -> void:
 	_flow_cache.clear()
+	_reset_nearest_caches()
 
-func _find_path_core(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false, avoid_units: bool = false) -> Array[Vector2i]:
+func _find_path_core(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = false, avoid_units: bool = false, avoid_cells: Dictionary = {}) -> Array[Vector2i]:
 	var out: Array[Vector2i] = []
 	var start := _nearest_walkable(start_cell)
 	var goal := _nearest_walkable(goal_cell)
@@ -315,6 +351,7 @@ func _find_path_core(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = f
 		out.append(start)
 		out.append(goal)
 		return out
+	var has_avoid: bool = not avoid_cells.is_empty()
 
 	var g_score := PackedFloat32Array()
 	g_score.resize(N)
@@ -356,7 +393,12 @@ func _find_path_core(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = f
 					continue
 				if avoid_units and mid >= 0 and (_unit_blocks_cell(mid, s_idx, g_idx) or _unit_blocks_cell(_nbr_mid2[link_base + k], s_idx, g_idx)):
 					continue
-				var tentative_link: float = cur_g + _nbr_cost[link_base + k]
+				var link_penalty: float = 0.0
+				if has_avoid:
+					link_penalty = float(avoid_cells.get(ni, 0.0))
+					if mid >= 0:
+						link_penalty += float(avoid_cells.get(mid, 0.0)) + float(avoid_cells.get(_nbr_mid2[link_base + k], 0.0))
+				var tentative_link: float = cur_g + _nbr_cost[link_base + k] + link_penalty
 				if tentative_link < g_score[ni]:
 					g_score[ni] = tentative_link
 					came[ni] = cur_idx
@@ -379,6 +421,8 @@ func _find_path_core(start_cell: Vector2i, goal_cell: Vector2i, flying: bool = f
 					if _unit_blocks_cell(idx(m1), s_idx, g_idx) or _unit_blocks_cell(idx(m2), s_idx, g_idx):
 						continue
 				var step_cost := 1.41421356 if (d.x != 0 and d.y != 0) else 1.0
+				if has_avoid:
+					step_cost += float(avoid_cells.get(ni, 0.0))
 				var tentative := cur_g + step_cost
 				if tentative < g_score[ni]:
 					g_score[ni] = tentative

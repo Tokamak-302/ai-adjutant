@@ -22,7 +22,7 @@ const BASE_THREAT_POWER := 80.0
 const RECON_STANDOFF := 13.0
 const RECON_INTERVAL := 45.0
 const SCOUT_TASK_TIMEOUT := 65.0
-const SCOUT_CONTINUE_RADIUS := 32.0
+const SCOUT_CONTINUE_RADIUS := 48.0
 const SCOUT_AVOID_DELAY := 0.5
 const SCOUT_AVOID_REPLAN_INTERVAL := 2.0
 const SCOUT_AVOID_CELL_PENALTY := 35.0
@@ -1479,6 +1479,9 @@ func _complete_scout_task(task: Dictionary) -> void:
 	if kind == "ping":
 		if ping_id > 0 and pings_by_id.has(ping_id) and String(pings_by_id[ping_id].get("status", "")) == "accepted":
 			pings_by_id[ping_id]["scout_complete"] = true
+			# Finish now so the completed ping no longer counts as an open scout
+			# order when we decide whether to launch a follow-up auto preview.
+			_finish_ping(pings_by_id[ping_id], "completed", "已完成")
 	elif kind == "cluster" and index >= 0:
 		scouted_clusters[index] = true
 	elif kind == "special" and index >= 0:

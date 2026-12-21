@@ -125,15 +125,16 @@ func check_known_and_expand(neutral_center: Vector3, label: String) -> void:
 
 func _find_defend_point(center: Vector3) -> Vector3:
 	var map: MapData = _game.map_data
+	var tower_radius: float = _ai._tower_spacing_radius()
 	for radius in [14.0, 16.0, 12.0, 10.0]:
 		for k in range(12):
 			var angle: float = TAU * float(k) / 12.0
 			var pos: Vector3 = map.cell_to_world(map.nearest_walkable(map.world_to_cell(center + Vector3(cos(angle), 0.0, sin(angle)) * radius), true), true)
 			if not _ai._within_build_range(pos):
 				continue
-			if _ai._has_tower_near(pos, 9.0):
+			if _ai._has_tower_near(pos, tower_radius):
 				continue
-			if _ai._find_tower_site(pos).x < 0:
+			if _ai._find_tower_site(pos, tower_radius).x < 0:
 				continue
 			return pos
 	return Vector3.ZERO

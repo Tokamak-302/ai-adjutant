@@ -1,5 +1,5 @@
 extends SceneTree
-## Headless checks for the scout's one-second threat reaction and detour behaviour.
+## Headless checks for the scout's short threat reaction and detour behaviour.
 ## Usage: Godot --headless --path . --script tests/test_scout_avoidance.gd
 
 var failures: int = 0
@@ -73,21 +73,25 @@ func _run() -> void:
 	var enemy: Unit = game.spawn_unit(1, "melee", enemy_pos)
 	_check(scout != null and enemy != null, "test scout and threat spawn")
 
-	game.ai._assign_scout(target_pos, "test", 0, -1)
-	_check(game.ai.scout_unit_id == scout.get_instance_id(), "scout task assigns the scout")
+	var assigned: Unit = game.ai._assign_scout(target_pos, "test", 0, -1)
+	var scout_task: Dictionary = game.ai._scout_task_by_unit(scout.get_instance_id())
+	_check(assigned == scout and not scout_task.is_empty(), "scout task assigns the scout")
 	_check(game.ai._scout_threats(scout, target_pos).size() > 0, "threat on the scout route is detected")
-	_step(game, 0.4)
-	_check(not bool(game.ai.scout_task.get("avoiding", false)), "scout keeps its approach during the 1s reaction delay")
-	_step(game, 1.2)
-	_check(bool(game.ai.scout_task.get("avoiding", false)), "scout starts avoiding after the reaction delay")
+	_step(game, 0.2)
+	scout_task = game.ai._scout_task_by_unit(scout.get_instance_id())
+	_check(not bool(scout_task.get("avoiding", false)), "scout keeps its approach during the reaction delay")
+	_step(game, 0.5)
+	scout_task = game.ai._scout_task_by_unit(scout.get_instance_id())
+	_check(bool(scout_task.get("avoiding", false)), "scout starts avoiding after the reaction delay")
 	_check(not scout.order_path.is_empty(), "avoiding scout receives an explicit detour order")
 	_check(scout.order_mode == "scout", "detour keeps the scout order mode")
 
 	enemy.alive = false
 	game.units.erase(enemy)
 	enemy.queue_free()
-	_step(game, 1.0)
-	_check(not bool(game.ai.scout_task.get("avoiding", false)), "scout drops avoidance after the threat disappears")
+	_step(game, 0.6)
+	scout_task = game.ai._scout_task_by_unit(scout.get_instance_id())
+	_check(not bool(scout_task.get("avoiding", false)), "scout drops avoidance after the threat disappears")
 	_check(scout.order_mode == "scout" and scout.order_path.is_empty(), "scout resumes its direct scouting order")
 
 	print("scout avoidance end failures=%d" % failures)

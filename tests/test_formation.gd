@@ -58,9 +58,19 @@ func _run() -> void:
 	var all_in_ping: Dictionary = _wait_ping(int(all_in_result.get("id", 0)), ["accepted", "rejected"], 2.0)
 	_check("all_in accepted", String(all_in_ping.get("status", "")) == "accepted", "status=%s reason=%s" % [str(all_in_ping.get("status", "")), str(all_in_ping.get("reason", ""))])
 	_check("all_in is active", bool(_ai.squad_all_in), "all_in=%s" % str(_ai.squad_all_in))
+	_check("all_in cancels the previous attack ping", String(_ping_by_id(int(attack_result.get("id", 0))).get("status", "")) == "canceled", "status=%s" % str(_ping_by_id(int(attack_result.get("id", 0))).get("status", "")))
 	var lone: Unit = _spawn_units_around(stage, 1, "ranged")[0]
 	_advance(0.8, true)
 	_check("all_in absorbs one new unit", _squad_has(lone), "squad=%d" % _ai._squad_units().size())
+
+	# All-in deliberately skips the temporary regroup. Cancel it and issue a
+	# regular attack again before checking the dispersion regroup behaviour.
+	_game.cancel_ping(int(all_in_result.get("id", 0)))
+	_advance(0.3, true)
+	attack_result = _ping("attack", enemy_hq)
+	var regroup_attack_ping: Dictionary = _wait_ping(int(attack_result.get("id", 0)), ["accepted", "rejected"], 2.0)
+	_check("attack accepted after all_in cancellation", String(regroup_attack_ping.get("status", "")) == "accepted", "status=%s reason=%s" % [str(regroup_attack_ping.get("status", "")), str(regroup_attack_ping.get("reason", ""))])
+	_check("regular attack clears all_in", not _ai.squad_all_in, "all_in=%s" % str(_ai.squad_all_in))
 
 	# --- Dispersion creates a temporary regrouping point on the way. ---
 	var squad_for_regroup: Array[Unit] = _ai._squad_units()
@@ -215,13 +225,16 @@ func _find_near_defend_point(stage: Vector3) -> Vector3:
 	if direction.length() < 0.1:
 		direction = Vector3(0.0, 0.0, 1.0)
 	direction = direction.normalized()
+	var tower_radius: float = _ai._tower_spacing_radius()
 	for distance in [12.0, 10.0, 14.0, 8.0]:
 		var pos: Vector3 = _walkable_near(map, hq + direction * distance)
 		if not _ai._within_build_range(pos):
 			continue
 		if _dist_xz(pos, stage) <= 16.0:
 			continue
-		if _ai._has_tower_near(pos, 9.0):
+		if _ai._has_tower_near(pos, tower_radius):
+			continue
+		if _ai._find_tower_site(pos, tower_radius).x < 0:
 			continue
 		return pos
 	return Vector3.ZERO

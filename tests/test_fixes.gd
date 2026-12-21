@@ -49,8 +49,10 @@ func _test_minimap_rotation() -> void:
 	var world_pos := Vector3(18.0, 0.0, -25.0)
 	var roundtrip: Vector3 = minimap.screen_to_world(minimap.world_to_screen(world_pos))
 	_check("minimap: rotated screen/world roundtrip", Vector2(roundtrip.x - world_pos.x, roundtrip.z - world_pos.z).length() < 0.05, "got=%s" % str(roundtrip))
-	var top_vertex: Vector2 = minimap.world_to_screen(Vector3(80.0, 0.0, -80.0))
-	_check("minimap: far corner maps to top vertex", absf(top_vertex.x - center.x) < 0.5 and top_vertex.y < center.y - 80.0, "top=%s center=%s" % [str(top_vertex), str(center)])
+	var half_world: float = Minimap.MAP_WORLD_SIZE * 0.5
+	var top_vertex: Vector2 = minimap.world_to_screen(Vector3(half_world, 0.0, -half_world))
+	var map_top_y: float = center.y - minimap.map_rect.size.x * 0.5
+	_check("minimap: far corner maps to top vertex", absf(top_vertex.x - center.x) < 0.5 and absf(top_vertex.y - map_top_y) < 0.5, "top=%s expected_y=%.2f" % [str(top_vertex), map_top_y])
 	minimap.queue_free()
 
 func _test_transient_cleanup() -> void:

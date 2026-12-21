@@ -1,19 +1,30 @@
 class_name MapData
 extends RefCounted
 
-const SIZE := 40
+const SIZE := 56
 const CELL := 4.0
 const N := SIZE * SIZE
+const CENTER_OFFSET := 27.5
 
 const GROUND := 0
 const HIGH := 1
 const RAMP := 2
 const OBSTACLE := 3
+const ROCK := 4
+const CRYSTAL := 5
 
-const S_ALLY := Vector2i(6, 33)
-const S_ENEMY := Vector2i(33, 6)
-const S_ALLY_B := Vector2i(33, 33)
-const S_ENEMY_B := Vector2i(6, 6)
+const MAP_COUNT := 3
+const MAP_NAMES: Array[String] = ["Concord LE", "Celestial Bastion", "Big Game Hunter"]
+const MAP_DESCRIPTIONS: Array[String] = [
+	"四角高地基地 · 中央密林与对称林地",
+	"四角高地基地 · 中央星穹堡垒高地",
+	"四角高地基地 · 中央猎场与更多扩张点",
+]
+
+const S_ALLY := Vector2i(8, 47)
+const S_ENEMY := Vector2i(47, 8)
+const S_ALLY_B := Vector2i(47, 47)
+const S_ENEMY_B := Vector2i(8, 8)
 const BASE_STARTS: Array[Vector2i] = [S_ALLY, S_ENEMY, S_ALLY_B, S_ENEMY_B]
 # Every registered start cluster gets five veins. The offsets stay clear of the
 # 2x2 HQ footprint.
@@ -32,15 +43,43 @@ const NEUTRAL_VEIN_OFFSETS: Array[Vector2i] = [
 const NEUTRAL_VEIN_MIN := 2
 const NEUTRAL_VEIN_MAX := 4
 const BASE_PLATEAU_RADIUS := 7
-
-const CLUSTER_CENTERS: Array[Vector2i] = [
-	Vector2i(12, 27),
-	Vector2i(27, 12),
-	Vector2i(12, 12),
-	Vector2i(27, 27),
+# Fixed macro barriers along the two outer lanes. Without these, a start base
+# could sometimes walk straight along the edge to the diagonally adjacent enemy
+# base on seeds with a clear noise field.
+const SIDE_BARRIER_CELLS: Array[Vector2i] = [
+	Vector2i(8, 27), Vector2i(8, 28), Vector2i(47, 27), Vector2i(47, 28),
 ]
 
-const SPECIAL_CENTERS: Array[Vector2i] = [Vector2i(20, 30), Vector2i(20, 10)]
+# Fixed macro layout: bases and base plateaus are identical every game.
+# Details (neutral expansion centers, special points, veins, obstacles, creeps
+# and decoration) are drawn from these pools with the per-game seed.
+const CLUSTER_POOLS: Array = [
+	[
+		Vector2i(16, 16), Vector2i(40, 16), Vector2i(16, 40), Vector2i(40, 40),
+		Vector2i(28, 18), Vector2i(28, 38), Vector2i(18, 28), Vector2i(38, 28),
+		Vector2i(21, 21), Vector2i(35, 21), Vector2i(21, 35), Vector2i(35, 35),
+	],
+	[
+		Vector2i(14, 20), Vector2i(42, 20), Vector2i(14, 36), Vector2i(42, 36),
+		Vector2i(20, 14), Vector2i(36, 14), Vector2i(20, 42), Vector2i(36, 42),
+		Vector2i(18, 28), Vector2i(38, 28), Vector2i(28, 18), Vector2i(28, 38),
+	],
+	[
+		Vector2i(15, 15), Vector2i(41, 15), Vector2i(15, 41), Vector2i(41, 41),
+		Vector2i(28, 15), Vector2i(28, 41), Vector2i(15, 28), Vector2i(41, 28),
+		Vector2i(22, 23), Vector2i(34, 23), Vector2i(22, 33), Vector2i(34, 33),
+		Vector2i(23, 18), Vector2i(33, 38),
+	],
+]
+
+const SPECIAL_POOLS: Array = [
+	[Vector2i(28, 22), Vector2i(28, 34), Vector2i(22, 28), Vector2i(34, 28)],
+	[Vector2i(21, 28), Vector2i(35, 28), Vector2i(28, 21), Vector2i(28, 35)],
+	[Vector2i(28, 20), Vector2i(28, 36), Vector2i(20, 28), Vector2i(36, 28)],
+]
+
+const FLOOR_DECOR_KINDS := 4
+const FLOOR_DECOR_COUNT := 72
 
 const DIRS: Array[Vector2i] = [
 	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
@@ -48,7 +87,13 @@ const DIRS: Array[Vector2i] = [
 ]
 
 var seed_value: int = 0
+var variant: int = 0
+var map_name: String = MAP_NAMES[0]
 var rng := RandomNumberGenerator.new()
+var cluster_centers: Array[Vector2i] = []
+var special_centers: Array[Vector2i] = []
+var guarded_indices: Dictionary = {}
+var floor_decor: Array[Dictionary] = []
 var cells: PackedByteArray = PackedByteArray()
 var occupied: PackedByteArray = PackedByteArray()
 var no_build: PackedByteArray = PackedByteArray()
@@ -89,9 +134,12 @@ var _flow_cache: Dictionary = {}
 var _nearest_cache: PackedInt32Array = PackedInt32Array()
 var _nearest_ignore_cache: PackedInt32Array = PackedInt32Array()
 
-func setup(map_seed: int) -> void:
+func setup(map_seed: int, p_variant: int = 0) -> void:
 	seed_value = map_seed
-	rng.seed = map_seed
+	variant = clampi(p_variant, 0, MAP_COUNT - 1)
+	map_name = MAP_NAMES[variant]
+	rng.seed = map_seed * 131 + variant * 7919 + 17
+	_choose_layout()
 	cells.resize(N)
 	occupied.resize(N)
 	no_build.resize(N)
@@ -104,6 +152,7 @@ func setup(map_seed: int) -> void:
 	special_defs.clear()
 	ramp_cells.clear()
 	high_cells.clear()
+	floor_decor.clear()
 	unit_blockers.clear()
 	ally_ramp_cell = Vector2i(-1, -1)
 	enemy_ramp_cell = Vector2i(-1, -1)
@@ -117,14 +166,114 @@ func setup(map_seed: int) -> void:
 
 	_build_reservations()
 	_place_base_plateaus()
+	if variant == 1:
+		_place_center_bastion()
 	_place_plateaus()
 	_place_obstacles()
-	_place_center_cover()
+	if variant != 1:
+		_place_center_cover()
+	_decorate_obstacles()
 	_register_points()
 	_ensure_connectivity()
+	_place_side_barriers()
 	_rebuild_terrain_lists()
 	_register_no_build()
+	_place_floor_decor()
 	_build_nav_links()
+
+func _choose_layout() -> void:
+	cluster_centers.clear()
+	special_centers.clear()
+	guarded_indices.clear()
+	var layout_rng := RandomNumberGenerator.new()
+	layout_rng.seed = seed_value * 733 + variant * 1013 + 37
+	var pool: Array = CLUSTER_POOLS[variant]
+	var order: Array[int] = []
+	for i in range(pool.size()):
+		order.append(i)
+	_shuffle_ints(order, layout_rng)
+	var wanted: int = 6 if variant == 2 else layout_rng.randi_range(4, 6)
+	for pool_index in order:
+		var c: Vector2i = pool[pool_index]
+		if not _layout_point_ok(c, 9, 9, false):
+			continue
+		if _near_any(c, cluster_centers, 7):
+			continue
+		cluster_centers.append(c)
+		if cluster_centers.size() >= wanted:
+			break
+	if cluster_centers.size() < 4:
+		for pool_index in order:
+			var c: Vector2i = pool[pool_index]
+			if _near_any(c, cluster_centers, 5) or _layout_point_ok(c, 7, 6, false) == false:
+				continue
+			cluster_centers.append(c)
+			if cluster_centers.size() >= 4:
+				break
+	var special_pool: Array = SPECIAL_POOLS[variant]
+	var special_order: Array[int] = []
+	for i in range(special_pool.size()):
+		special_order.append(i)
+	_shuffle_ints(special_order, layout_rng)
+	for pool_index in special_order:
+		var c: Vector2i = special_pool[pool_index]
+		if not _layout_point_ok(c, 8, 8, true):
+			continue
+		if _near_any(c, cluster_centers, 6) or _near_any(c, special_centers, 8):
+			continue
+		special_centers.append(c)
+		if special_centers.size() >= 2:
+			break
+	if special_centers.size() < 2:
+		for pool_index in special_order:
+			var c: Vector2i = special_pool[pool_index]
+			if _near_any(c, special_centers, 6) or _near_any(c, cluster_centers, 4):
+				continue
+			special_centers.append(c)
+			if special_centers.size() >= 2:
+				break
+	# Two or three guarded neutral expansions per map; which ones are guarded is random.
+	var neutral_indices: Array[int] = []
+	for i in range(cluster_centers.size()):
+		neutral_indices.append(i)
+	_shuffle_ints(neutral_indices, layout_rng)
+	var guarded_count: int = mini(layout_rng.randi_range(2, 3), neutral_indices.size())
+	for i in range(guarded_count):
+		guarded_indices[int(neutral_indices[i])] = true
+
+func _layout_point_ok(c: Vector2i, base_min: int, center_min: int, allow_center_close: bool) -> bool:
+	if not in_bounds(c):
+		return false
+	for base in BASE_STARTS:
+		if (c - base).length_squared() < base_min * base_min:
+			return false
+	var center := Vector2i(SIZE / 2, SIZE / 2)
+	var distance_to_center: int = (c - center).length_squared()
+	if not allow_center_close and distance_to_center < center_min * center_min:
+		return false
+	if allow_center_close and distance_to_center < 4 * 4:
+		return false
+	return true
+
+func _near_any(c: Vector2i, points: Array, minimum_distance: int) -> bool:
+	for p in points:
+		var v: Vector2i = p
+		if (c - v).length_squared() < minimum_distance * minimum_distance:
+			return true
+	return false
+
+func _shuffle_ints(values: Array[int], shuffle_rng: RandomNumberGenerator) -> void:
+	for i in range(values.size() - 1, 0, -1):
+		var j: int = shuffle_rng.randi_range(0, i)
+		var tmp: int = values[i]
+		values[i] = values[j]
+		values[j] = tmp
+
+func is_obstacle_value(value: int) -> bool:
+	return value == OBSTACLE or value == ROCK or value == CRYSTAL
+
+func is_obstacle_cell(cell: Vector2i) -> bool:
+	return in_bounds(cell) and is_obstacle_value(int(cells[idx(cell)]))
 
 func idx(cell: Vector2i) -> int:
 	return cell.y * SIZE + cell.x
@@ -148,7 +297,7 @@ func height_at_world(pos: Vector3) -> float:
 func is_terrain_walkable(cell: Vector2i) -> bool:
 	if not in_bounds(cell):
 		return false
-	return cells[idx(cell)] != OBSTACLE
+	return not is_obstacle_value(int(cells[idx(cell)]))
 
 func is_walkable(cell: Vector2i, ignore_occupied: bool = false) -> bool:
 	if not is_terrain_walkable(cell):
@@ -200,8 +349,8 @@ func set_footprint(kind: String, top_left: Vector2i, value: int) -> void:
 	_reset_nearest_caches()
 
 func cell_to_world(cell: Vector2i, with_height: bool = true) -> Vector3:
-	var x := (float(cell.x) - 19.5) * CELL
-	var z := (float(cell.y) - 19.5) * CELL
+	var x := (float(cell.x) - CENTER_OFFSET) * CELL
+	var z := (float(cell.y) - CENTER_OFFSET) * CELL
 	var y := cell_height(cell) if with_height else 0.0
 	return Vector3(x, y, z)
 
@@ -209,15 +358,15 @@ func footprint_center(kind: String, top_left: Vector2i) -> Vector3:
 	if kind == "tower":
 		return cell_to_world(top_left)
 	var c := Vector2(top_left.x + 0.5, top_left.y + 0.5)
-	return Vector3((c.x - 19.5) * CELL, cell_height(top_left), (c.y - 19.5) * CELL)
+	return Vector3((c.x - CENTER_OFFSET) * CELL, cell_height(top_left), (c.y - CENTER_OFFSET) * CELL)
 
 func world_to_cell(pos: Vector3) -> Vector2i:
-	var cx := clampi(int(round(pos.x / CELL + 19.5)), 0, SIZE - 1)
-	var cz := clampi(int(round(pos.z / CELL + 19.5)), 0, SIZE - 1)
+	var cx := clampi(int(round(pos.x / CELL + CENTER_OFFSET)), 0, SIZE - 1)
+	var cz := clampi(int(round(pos.z / CELL + CENTER_OFFSET)), 0, SIZE - 1)
 	return Vector2i(cx, cz)
 
 func world_to_float_cell(pos: Vector3) -> Vector2:
-	return Vector2(pos.x / CELL + 19.5, pos.z / CELL + 19.5)
+	return Vector2(pos.x / CELL + CENTER_OFFSET, pos.z / CELL + CENTER_OFFSET)
 
 func _reset_nearest_caches() -> void:
 	_nearest_cache.resize(N)
@@ -602,17 +751,17 @@ func _heap_pop(h_idx: Array, h_f: Array) -> int:
 func _build_reservations() -> void:
 	# Clearings are kept as ground before any plateau/obstacle is placed.
 	for base in BASE_STARTS:
-		_clear_circle(base, 7, false)
-	for c in CLUSTER_CENTERS:
-		_clear_circle(c, 4, false)
-	for c in SPECIAL_CENTERS:
+		_clear_circle(base, 8, false)
+	for c in cluster_centers:
 		_clear_circle(c, 5, false)
+	for c in special_centers:
+		_clear_circle(c, 6, false)
 	for base in BASE_STARTS:
 		for off in _start_vein_offsets(base):
 			var rc: Vector2i = base + off
 			if in_bounds(rc):
 				_clear_circle(rc, 1, false)
-	for c in CLUSTER_CENTERS:
+	for c in cluster_centers:
 		for off in NEUTRAL_VEIN_OFFSETS:
 			var rc: Vector2i = c + off
 			if in_bounds(rc):
@@ -638,19 +787,24 @@ func _clear_circle(center: Vector2i, radius: int, only_reserved: bool) -> void:
 
 func _is_terrain_reserved(c: Vector2i) -> bool:
 	for base in BASE_STARTS:
-		if (c - base).length_squared() <= 8 * 8:
+		if (c - base).length_squared() <= 9 * 9:
 			return true
-	for cc in CLUSTER_CENTERS:
-		if (c - cc).length_squared() <= 5 * 5:
+	for cc in cluster_centers:
+		if (c - cc).length_squared() <= 6 * 6:
 			return true
-	for sc in SPECIAL_CENTERS:
-		if (c - sc).length_squared() <= 6 * 6:
+	for sc in special_centers:
+		if (c - sc).length_squared() <= 7 * 7:
 			return true
-	# Keep the central obstacle stand on ground so it cannot isolate a walkable
-	# high-ground pocket in the middle of the map.
+	# Keep the central feature clear. Celestial Bastion needs a larger central
+	# reservation for its high-ground fortress; the other maps reserve only a
+	# small central cover area.
 	var center := Vector2i(SIZE / 2, SIZE / 2)
-	if (c - center).length_squared() <= 4 * 4:
+	var center_radius: int = 8 if variant == 1 else 4
+	if (c - center).length_squared() <= center_radius * center_radius:
 		return true
+	for barrier in SIDE_BARRIER_CELLS:
+		if (c - barrier).length_squared() <= 3 * 3:
+			return true
 	return false
 
 func _place_base_plateaus() -> void:
@@ -693,10 +847,15 @@ func _is_base_plateau_cell(c: Vector2i) -> bool:
 func _place_plateaus() -> void:
 	var placed := 0
 	var attempts := 0
-	while placed < 6 and attempts < 300:
+	var wanted: int = 6
+	if variant == 1:
+		wanted = 5
+	elif variant == 2:
+		wanted = 8
+	while placed < wanted and attempts < 400:
 		attempts += 1
-		var w := rng.randi_range(4, 7)
-		var h := rng.randi_range(3, 6)
+		var w := rng.randi_range(4, 8)
+		var h := rng.randi_range(3, 7)
 		var x := rng.randi_range(2, SIZE - 2 - w)
 		var y := rng.randi_range(2, SIZE - 2 - h)
 		var ok := true
@@ -709,7 +868,7 @@ func _place_plateaus() -> void:
 				if cells[idx(c)] == HIGH:
 					ok = false
 					break
-				if xx >= x and xx < x + w and yy >= y and yy < y + h and cells[idx(c)] == OBSTACLE:
+				if xx >= x and xx < x + w and yy >= y and yy < y + h and is_obstacle_value(int(cells[idx(c)])):
 					ok = false
 					break
 			if not ok:
@@ -735,7 +894,7 @@ func _place_plateaus() -> void:
 		for rc in candidates:
 			if not in_bounds(rc) or _is_terrain_reserved(rc):
 				continue
-			if cells[idx(rc)] == HIGH or cells[idx(rc)] == OBSTACLE:
+			if cells[idx(rc)] == HIGH or is_obstacle_value(int(cells[idx(rc)])):
 				continue
 			cells[idx(rc)] = RAMP
 			ramp_cells.append(rc)
@@ -751,11 +910,12 @@ func _place_plateaus() -> void:
 
 func _place_obstacles() -> void:
 	var noise := FastNoiseLite.new()
-	noise.seed = seed_value
+	noise.seed = seed_value + variant * 977
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.frequency = 0.088
+	noise.frequency = 0.085 if variant == 1 else 0.078
 	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
 	noise.fractal_octaves = 2
+	var obstacle_threshold: float = 0.20 if variant == 1 else 0.17
 	for y in range(SIZE):
 		for x in range(SIZE):
 			var c := Vector2i(x, y)
@@ -769,22 +929,90 @@ func _place_obstacles() -> void:
 			if cells[i] != GROUND:
 				continue
 			var n := noise.get_noise_2d(float(x), float(y))
-			if n > 0.19:
+			if n > obstacle_threshold:
 				cells[i] = OBSTACLE
 
-func _place_center_cover() -> void:
-	# A stand of dense terrain in the middle of the map blocks the direct
-	# base-to-base sightline and forces armies to route around it.
+func _place_side_barriers() -> void:
+	# The fixed outer-lane rocks keep direct vertical base-to-base lines closed.
+	for cell in SIDE_BARRIER_CELLS:
+		if in_bounds(cell):
+			cells[idx(cell)] = ROCK
+
+
+func _place_center_bastion() -> void:
+	# Celestial Bastion: a central high-ground fortress connected by four ramps.
 	var center := Vector2i(SIZE / 2, SIZE / 2)
-	for y in range(center.y - 3, center.y + 4):
-		for x in range(center.x - 3, center.x + 4):
+	var radius := 5
+	for y in range(center.y - radius, center.y + radius + 1):
+		for x in range(center.x - radius, center.x + radius + 1):
 			var c := Vector2i(x, y)
-			if not in_bounds(c) or _is_terrain_reserved(c):
+			if in_bounds(c) and (c - center).length_squared() <= radius * radius:
+				cells[idx(c)] = HIGH
+	for dir in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		var ramp: Vector2i = center + dir * radius
+		if in_bounds(ramp) and cells[idx(ramp)] == HIGH:
+			cells[idx(ramp)] = RAMP
+
+func _place_center_cover() -> void:
+	# Central terrain feature that blocks the direct base-to-base line. It is a
+	# deliberate fixed macro element; its exact shape differs by map template.
+	var center := Vector2i(SIZE / 2, SIZE / 2)
+	var radius: int = 4 if variant == 2 else 3
+	for y in range(center.y - radius, center.y + radius + 1):
+		for x in range(center.x - radius, center.x + radius + 1):
+			var c := Vector2i(x, y)
+			if not in_bounds(c):
 				continue
 			var dx := absi(x - center.x)
 			var dy := absi(y - center.y)
-			if dx + dy <= 3 and cells[idx(c)] == GROUND:
+			if dx + dy <= radius and cells[idx(c)] == GROUND:
 				cells[idx(c)] = OBSTACLE
+
+func _decorate_obstacles() -> void:
+	# Replace part of the forest with two additional obstacle visuals. ROCK and
+	# CRYSTAL use the same navigation blocking rules as trees.
+	var decor_rng := RandomNumberGenerator.new()
+	decor_rng.seed = seed_value * 313 + variant * 911 + 29
+	for y in range(SIZE):
+		for x in range(SIZE):
+			var c := Vector2i(x, y)
+			var i := idx(c)
+			if cells[i] != OBSTACLE:
+				continue
+			if _is_terrain_reserved(c):
+				continue
+			var roll: float = decor_rng.randf()
+			if roll < 0.16:
+				cells[i] = ROCK
+			elif roll < 0.30 and variant == 2:
+				cells[i] = CRYSTAL
+			elif roll < 0.26:
+				cells[i] = CRYSTAL
+
+func _place_floor_decor() -> void:
+	# Purely visual ground patches: no collision, no vision and no building rule.
+	var decor_rng := RandomNumberGenerator.new()
+	decor_rng.seed = seed_value * 503 + variant * 613 + 41
+	var occupied_cells: Dictionary = {}
+	for rc in resource_cells:
+		occupied_cells[idx(rc)] = true
+	var attempts := 0
+	var count: int = FLOOR_DECOR_COUNT + (24 if variant == 2 else 0)
+	while floor_decor.size() < count and attempts < 3000:
+		attempts += 1
+		var c := Vector2i(decor_rng.randi_range(1, SIZE - 2), decor_rng.randi_range(1, SIZE - 2))
+		var i := idx(c)
+		if cells[i] != GROUND or occupied_cells.has(i):
+			continue
+		if floor_decor.any(func(d): return int(d["cell_i"]) == i):
+			continue
+		floor_decor.append({
+			"cell": c,
+			"cell_i": i,
+			"kind": decor_rng.randi_range(0, FLOOR_DECOR_KINDS - 1),
+			"rotation": decor_rng.randi_range(0, 7),
+			"scale": decor_rng.randf_range(0.7, 1.4),
+		})
 
 func _register_points() -> void:
 	# Starting corner clusters. The second allied base is appended after the
@@ -793,11 +1021,11 @@ func _register_points() -> void:
 	_register_start_cluster(S_ENEMY, int(GameData.TEAM_ENEMY), ENEMY_START_OFFSETS)
 	# Four neutral clusters; the two far-side clusters are guarded. Vein count
 	# and cells are deterministic from the map seed and this cluster's index.
-	for ci in range(CLUSTER_CENTERS.size()):
-		var center := CLUSTER_CENTERS[ci]
+	for ci in range(cluster_centers.size()):
+		var center: Vector2i = cluster_centers[ci]
 		var offsets: Array = NEUTRAL_VEIN_OFFSETS.duplicate()
 		var vein_rng := RandomNumberGenerator.new()
-		vein_rng.seed = seed_value + 7919 * (ci + 1) + 104729
+		vein_rng.seed = seed_value * 131 + variant * 7919 + 7919 * (ci + 1) + 104729
 		var vein_count: int = vein_rng.randi_range(NEUTRAL_VEIN_MIN, NEUTRAL_VEIN_MAX)
 		for i in range(offsets.size() - 1, 0, -1):
 			var j: int = vein_rng.randi_range(0, i)
@@ -813,15 +1041,18 @@ func _register_points() -> void:
 		clusters.append({
 			"center": center,
 			"cells": cells_list,
-			"guarded": ci == 2 or ci == 3,
+			"guarded": guarded_indices.has(ci),
 			"start_team": -1,
 		})
 	_register_start_cluster(S_ALLY_B, int(GameData.TEAM_ALLY_B), ALLY_START_OFFSETS)
 	_register_start_cluster(S_ENEMY_B, int(GameData.TEAM_ENEMY_B), ENEMY_START_OFFSETS)
-	# One healing and one defensive special point, one near each side of the map.
+	# Two special points, positions random per game; heal/defense types are
+	# shuffled so the pair does not always occur in the same order.
 	var types := [GameData.SPECIAL_HEAL, GameData.SPECIAL_DEFENSE]
-	for si in range(SPECIAL_CENTERS.size()):
-		special_defs.append({"cell": SPECIAL_CENTERS[si], "type": types[si]})
+	if rng.randf() < 0.5:
+		types.reverse()
+	for si in range(special_centers.size()):
+		special_defs.append({"cell": special_centers[si], "type": types[si]})
 
 func _register_start_cluster(center: Vector2i, team_id: int, offsets: Array) -> void:
 	var cells_list: Array[Vector2i] = []
@@ -859,8 +1090,8 @@ func _ensure_connectivity() -> void:
 		targets.append(ally_b_exit_cell)
 	if in_bounds(enemy_b_exit_cell):
 		targets.append(enemy_b_exit_cell)
-	targets.append_array(CLUSTER_CENTERS)
-	targets.append_array(SPECIAL_CENTERS)
+	targets.append_array(cluster_centers)
+	targets.append_array(special_centers)
 	# Every generated vein (start and neutral) must be reachable, so new start
 	# bases or random expansion vein counts need no hardcoded target list here.
 	targets.append_array(resource_cells)
@@ -879,7 +1110,7 @@ func _ensure_connectivity() -> void:
 			continue
 		_carve_l_path(root, hc)
 	# Final guarantee for all start points.
-	for target in [S_ENEMY, S_ALLY_B, S_ENEMY_B] + CLUSTER_CENTERS + SPECIAL_CENTERS:
+	for target in [S_ENEMY, S_ALLY_B, S_ENEMY_B] + cluster_centers + special_centers:
 		if not _reachable(S_ALLY, target):
 			_carve_l_path(root, target)
 	if in_bounds(enemy_exit_cell) and not _reachable(S_ALLY, enemy_exit_cell):
@@ -940,14 +1171,14 @@ func _carve_l_path(a: Vector2i, b: Vector2i) -> void:
 		if not in_bounds(p) or _is_base_plateau_cell(p):
 			continue
 		var i := idx(p)
-		if cells[i] == HIGH or cells[i] == RAMP or cells[i] == OBSTACLE:
+		if cells[i] == HIGH or cells[i] == RAMP or is_obstacle_value(int(cells[i])):
 			cells[i] = GROUND
 	# A one-cell corridor can be impossible for diagonal steps at corners; make
 	# the cells on either side of each corridor cell passable as well.
 	for p in points:
 		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 			var n: Vector2i = p + d
-			if in_bounds(n) and cells[idx(n)] == OBSTACLE:
+			if in_bounds(n) and is_obstacle_value(int(cells[idx(n)])):
 				cells[idx(n)] = GROUND
 func _rebuild_terrain_lists() -> void:
 	high_cells.clear()
@@ -988,7 +1219,7 @@ func reachable_cells_from(start: Vector2i) -> PackedByteArray:
 
 func validate() -> bool:
 	var seen := reachable_cells_from(S_ALLY)
-	for target in [S_ENEMY, S_ALLY_B, S_ENEMY_B] + CLUSTER_CENTERS + SPECIAL_CENTERS:
+	for target in [S_ENEMY, S_ALLY_B, S_ENEMY_B] + cluster_centers + special_centers:
 		if seen[idx(target)] == 0:
 			return false
 	for rc in resource_cells:
@@ -997,7 +1228,7 @@ func validate() -> bool:
 	return true
 
 func terrain_counts() -> Dictionary:
-	var counts := {GROUND: 0, HIGH: 0, RAMP: 0, OBSTACLE: 0}
+	var counts := {GROUND: 0, HIGH: 0, RAMP: 0, OBSTACLE: 0, ROCK: 0, CRYSTAL: 0}
 	for v in cells:
 		counts[int(v)] = counts.get(int(v), 0) + 1
 	return counts

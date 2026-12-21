@@ -8,10 +8,10 @@ const TEAM_ALLY_B := 3
 const TEAM_ENEMY_B := 4
 const UNIT_COLLISION_FACTOR := 1.2
 
-const UNIT_CAP := 60
+const UNIT_CAP := 100
 const CELL_SIZE := 4.0
-const MAP_SIZE := 40
-const BASE_BUILD_RADIUS := 18.0
+const MAP_SIZE := 56
+const BASE_BUILD_RADIUS := 26.0
 const HQ_ABSORB_RADIUS := 18.0
 # Vision values are base radii. Game adds UNIT_VISION_BONUS to every unit's
 # displayed vision so that both the shared fog of war and the AI's knowledge
@@ -41,8 +41,8 @@ const PROJECTILE_SPEEDS := {
 	"holy": 28.0,
 	"bolt": 30.0,
 }
-const START_ALLY_HQ_CELL := Vector2i(6, 33)
-const START_ENEMY_HQ_CELL := Vector2i(33, 6)
+const START_ALLY_HQ_CELL := Vector2i(8, 47)
+const START_ENEMY_HQ_CELL := Vector2i(47, 8)
 
 const UNIT_ORDER: Array[String] = ["melee", "ranged", "siege", "scout", "support", "air"]
 

@@ -85,11 +85,11 @@ func _test_auto_scout_cancel() -> void:
 func _test_auto_scout_continue() -> void:
 	_new_game(44)
 	var map: MapData = _game.map_data
-	# Leave cluster 3 and special 1 unknown. Cluster 2 is already visible from
-	# the scout's starting position, and cluster 3 lies within the continuation
-	# radius of special 1 (the auto preview's first target).
+	# Leave cluster 5 and special 1 unknown. On this seed cluster 5 is the
+	# nearest unknown landmark and special 1 (the continuation target) is
+	# about 47m from it, inside SCOUT_CONTINUE_RADIUS but outside a scout's vision.
 	for ci in range(map.clusters.size()):
-		if ci == 3:
+		if ci == 5:
 			_ai.scouted_clusters.erase(ci)
 		else:
 			_ai.scouted_clusters[ci] = true

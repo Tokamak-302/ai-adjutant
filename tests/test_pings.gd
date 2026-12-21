@@ -74,8 +74,9 @@ func _run() -> void:
 		waited += 0.2
 	check_known_and_expand(neutral_center, "after scout")
 
-	# 6. Expand ping near the scouted neutral cluster. First an obviously too-far point is rejected.
-	var far_point: Vector3 = map.cell_to_world(Vector2i(20, 20), true)
+	# 6. Expand ping near the scouted neutral cluster. First a point far from every
+	# resource cluster is rejected.
+	var far_point: Vector3 = _find_far_expand_point(map)
 	var expand_far: Dictionary = _ping("expand", far_point)
 	_advance(1.2)
 	var expand_far_ping: Dictionary = _ping_by_id(expand_far)
@@ -122,6 +123,23 @@ func check_known_and_expand(neutral_center: Vector3, label: String) -> void:
 	if not known:
 		_failures += 1
 		print("FAIL: cluster 2 was not scouted in time")
+
+func _find_far_expand_point(map: MapData) -> Vector3:
+	var best: Vector3 = Vector3.ZERO
+	var best_distance: float = -1.0
+	for y in range(0, MapData.SIZE, 2):
+		for x in range(0, MapData.SIZE, 2):
+			var pos: Vector3 = map.cell_to_world(Vector2i(x, y), true)
+			var nearest: float = INF
+			for cluster in map.clusters:
+				nearest = minf(nearest, _dist_xz(pos, map.cell_to_world(cluster["center"], true)))
+			if nearest > best_distance:
+				best_distance = nearest
+				best = pos
+	return best
+
+func _dist_xz(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
 
 func _find_defend_point(center: Vector3) -> Vector3:
 	var map: MapData = _game.map_data

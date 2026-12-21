@@ -3,10 +3,10 @@ extends Node3D
 ## The human has no own units: every world click is either a ping request or a camera action.
 
 const CAMERA_OFFSET := Vector3(-34.0, 62.0, 34.0)
-const CAMERA_DEFAULT_SIZE := 64.0
+const CAMERA_DEFAULT_SIZE := 72.0
 const CAMERA_MIN_SIZE := 34.0
-const CAMERA_MAX_SIZE := 96.0
-const CAMERA_BOUND := 76.0
+const CAMERA_MAX_SIZE := 132.0
+const CAMERA_BOUND_MARGIN := 12.0
 const PAN_SPEED := 42.0
 const EDGE_PAN_MARGIN := 8.0
 const SELECT_DRAG_THRESHOLD := 6.0
@@ -27,6 +27,7 @@ var _shot_menu: bool = false
 
 var _help_paused_game: bool = false
 var _seed_arg: int = 0
+var _map_arg: int = -1
 var _screenshot_path: String = ""
 var _screenshot_delay: float = 2.5
 var _screenshot_timer: float = 0.0
@@ -55,12 +56,14 @@ func _ready() -> void:
 	hud.restart_requested.connect(_on_restart_requested)
 	hud.quit_requested.connect(_on_quit_requested)
 	hud.help_toggled.connect(_on_help_toggled)
+	if _map_arg >= 0:
+		hud.select_map_variant(_map_arg)
 	if hud.minimap != null:
 		hud.minimap.map_clicked.connect(_on_minimap_clicked)
 		hud.minimap.map_dragged.connect(_on_minimap_dragged)
 		hud.minimap.map_right_clicked.connect(_on_minimap_right_clicked)
 	if _should_auto_start():
-		_start_new_game(_seed_arg)
+		_start_new_game(_seed_arg, _map_arg if _map_arg >= 0 else hud.get_selected_map_variant())
 		if _shot_fast_forward > 0.0:
 			_run_fast_forward(_shot_fast_forward)
 		if _shot_result != "":
@@ -83,12 +86,14 @@ func _should_auto_start() -> bool:
 
 func _on_start_requested() -> void:
 	if game == null:
-		_start_new_game(_seed_arg)
+		_start_new_game(_seed_arg, hud.get_selected_map_variant())
 
 func _parse_command_line() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--seed="):
 			_seed_arg = int(arg.trim_prefix("--seed="))
+		elif arg.begins_with("--map="):
+			_map_arg = int(arg.trim_prefix("--map="))
 		elif arg.begins_with("--screenshot="):
 			_screenshot_path = arg.trim_prefix("--screenshot=")
 		elif arg.begins_with("--shot-delay="):
@@ -153,7 +158,7 @@ func _pick_seed() -> int:
 		return _seed_arg
 	return randi_range(1000, 999999)
 
-func _start_new_game(seed_value: int = -1) -> void:
+func _start_new_game(seed_value: int = -1, map_variant: int = -1) -> void:
 	if _selecting:
 		_cancel_selection()
 	var old_game: Game = game
@@ -163,18 +168,28 @@ func _start_new_game(seed_value: int = -1) -> void:
 		old_game.queue_free()
 	game = null
 	var actual_seed: int = seed_value if seed_value > 0 else _pick_seed()
+	var actual_variant: int = map_variant
+	if actual_variant < 0:
+		actual_variant = hud.get_selected_map_variant() if hud != null else 0
 	var new_game: Game = Game.new()
 	new_game.name = "Game"
 	add_child(new_game)
-	new_game.start(actual_seed, true, true)
+	new_game.start(actual_seed, true, true, actual_variant)
 	game = new_game
 	_help_paused_game = false
+	if hud != null:
+		hud.select_map_variant(actual_variant)
 	_reset_camera()
 	if hud != null:
 		hud.bind_game(game)
 		_cancel_selection()
 		_update_ping_cursor()
-		print("AI Adjutant ready. seed=%d" % actual_seed)
+		print("AI Adjutant ready. seed=%d map=%s" % [actual_seed, game.map_data.map_name])
+
+func _camera_bound() -> float:
+	if game != null and game.map_data != null:
+		return maxf(24.0, float(MapData.SIZE) * MapData.CELL * 0.5 - CAMERA_BOUND_MARGIN)
+	return 100.0
 
 func _reset_camera() -> void:
 	if game == null or game.map_data == null:
@@ -201,7 +216,7 @@ func _apply_camera_transform() -> void:
 	camera.look_at(Vector3(camera_target.x, 0.0, camera_target.z), Vector3.UP)
 
 func _on_restart_requested() -> void:
-	_start_new_game(-1)
+	_start_new_game(-1, game.map_variant if game != null else _map_arg)
 
 func _on_quit_requested() -> void:
 	get_tree().quit()
@@ -399,7 +414,7 @@ func _focus_ally_base() -> void:
 	if hud != null and hud.get_command_target_team() >= 0:
 		focus_team = hud.get_command_target_team()
 	var pos: Vector3 = game.get_primary_hq_position(focus_team)
-	camera_target = Vector3(clampf(pos.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(pos.z, -CAMERA_BOUND, CAMERA_BOUND))
+	camera_target = Vector3(clampf(pos.x, -_camera_bound(), _camera_bound()), 0.0, clampf(pos.z, -_camera_bound(), _camera_bound()))
 	_apply_camera_transform()
 
 func _on_ping_mode_changed(ping_type: String) -> void:
@@ -462,7 +477,7 @@ func _on_minimap_right_clicked(world_pos: Vector3) -> void:
 	_jump_camera_to_world(world_pos)
 
 func _jump_camera_to_world(world_pos: Vector3) -> void:
-	camera_target = Vector3(clampf(world_pos.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(world_pos.z, -CAMERA_BOUND, CAMERA_BOUND))
+	camera_target = Vector3(clampf(world_pos.x, -_camera_bound(), _camera_bound()), 0.0, clampf(world_pos.z, -_camera_bound(), _camera_bound()))
 	_apply_camera_transform()
 
 func _update_middle_drag(mouse_pos: Vector2) -> void:
@@ -478,7 +493,7 @@ func _update_middle_drag(mouse_pos: Vector2) -> void:
 	screen_up.y = 0.0
 	screen_up = screen_up.normalized()
 	var target: Vector3 = _middle_drag_target + right * delta.x * units_per_pixel + screen_up * (-delta.y) * units_per_pixel
-	camera_target = Vector3(clampf(target.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(target.z, -CAMERA_BOUND, CAMERA_BOUND))
+	camera_target = Vector3(clampf(target.x, -_camera_bound(), _camera_bound()), 0.0, clampf(target.z, -_camera_bound(), _camera_bound()))
 	_apply_camera_transform()
 
 # ---------------------------------------------------------------------------
@@ -551,7 +566,7 @@ func _debug_select(mode: String) -> void:
 		hud.set_selection(picked)
 	if not picked.is_empty():
 		var focus: Vector3 = picked[0].get_horizontal_position()
-		camera_target = Vector3(clampf(focus.x, -CAMERA_BOUND, CAMERA_BOUND), 0.0, clampf(focus.z, -CAMERA_BOUND, CAMERA_BOUND))
+		camera_target = Vector3(clampf(focus.x, -_camera_bound(), _camera_bound()), 0.0, clampf(focus.z, -_camera_bound(), _camera_bound()))
 		_apply_camera_transform()
 
 func _finish_selection(additive: bool) -> void:
@@ -696,6 +711,20 @@ func _update_range_rings() -> void:
 			var expand_color: Color = Color(GameData.PINGS.get("expand", {}).get("color", Color(0.62, 0.78, 1.0)))
 			expand_color.a = 0.95
 			rings.append({"points": _world_ring_points(ground, GameData.HQ_ABSORB_RADIUS), "color": expand_color})
+	if pending_type == "defend" or pending_type == "production":
+		var target_team: int = hud.get_command_target_team()
+		var teams: Array[int] = []
+		if target_team >= 0:
+			teams.append(target_team)
+		else:
+			teams = game.get_friendly_ai_teams()
+		var build_color: Color = GameData.PINGS.get(pending_type, {}).get("color", Color(0.45, 0.9, 0.55))
+		build_color.a = 0.85
+		for team_id in teams:
+			for hq_entry in game.get_team_hqs(team_id):
+				var hq_building: Building = hq_entry
+				if hq_building.alive and not hq_building.constructing:
+					rings.append({"points": _world_ring_points(hq_building.get_horizontal_position(), GameData.BASE_BUILD_RADIUS), "color": build_color})
 	hud.set_range_rings(rings)
 
 func _world_ring_points(center: Vector3, radius: float) -> PackedVector2Array:
@@ -752,8 +781,8 @@ func _process_camera_pan(delta: float) -> void:
 	var pan_speed: float = PAN_SPEED * (camera.size / CAMERA_DEFAULT_SIZE)
 	camera_target += right * input_dir.x * pan_speed * delta
 	camera_target += screen_up * (-input_dir.y) * pan_speed * delta
-	camera_target.x = clampf(camera_target.x, -CAMERA_BOUND, CAMERA_BOUND)
-	camera_target.z = clampf(camera_target.z, -CAMERA_BOUND, CAMERA_BOUND)
+	camera_target.x = clampf(camera_target.x, -_camera_bound(), _camera_bound())
+	camera_target.z = clampf(camera_target.z, -_camera_bound(), _camera_bound())
 	camera_target.y = 0.0
 	_apply_camera_transform()
 

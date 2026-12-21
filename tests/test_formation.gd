@@ -242,23 +242,19 @@ func _find_near_defend_point(stage: Vector3) -> Vector3:
 func _find_far_defend_point(centroid: Vector3, target: Vector3) -> Vector3:
 	var map: MapData = _game.map_data
 	var target_distance: float = _dist_xz(centroid, target)
-	var corner_cells: Array[Vector2i] = [
-		Vector2i(39, 0), Vector2i(38, 1), Vector2i(39, 39), Vector2i(38, 38),
-		Vector2i(0, 0), Vector2i(1, 1), Vector2i(0, 39), Vector2i(1, 38),
-		Vector2i(39, 20), Vector2i(20, 0), Vector2i(39, 30), Vector2i(30, 0),
-	]
-	for cell in corner_cells:
-		var walkable: Vector2i = map.nearest_walkable(cell, true)
-		if walkable.x < 0:
-			continue
-		var pos: Vector3 = map.cell_to_world(walkable, true)
-		if _ai._within_build_range(pos):
-			continue
-		if _dist_xz(centroid, pos) <= target_distance + 2.0:
-			continue
-		if not _ai._can_reach(pos):
-			continue
-		return pos
+	for y in range(0, MapData.SIZE, 2):
+		for x in range(0, MapData.SIZE, 2):
+			var cell := Vector2i(x, y)
+			if not map.is_walkable(cell):
+				continue
+			var pos: Vector3 = map.cell_to_world(cell, true)
+			if _ai._within_build_range(pos):
+				continue
+			if _dist_xz(centroid, pos) <= target_distance + 2.0:
+				continue
+			if not _ai._can_reach(pos):
+				continue
+			return pos
 	return Vector3.ZERO
 
 func _find_close_defend_point(centroid: Vector3, target: Vector3) -> Vector3:

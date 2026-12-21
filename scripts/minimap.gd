@@ -6,8 +6,7 @@ signal map_clicked(world_pos: Vector3)
 signal map_dragged(world_pos: Vector3)
 signal map_right_clicked(world_pos: Vector3)
 
-const MAP_WORLD_SIZE := 160.0
-const HALF_WORLD := 80.0
+const MAP_WORLD_SIZE := float(MapData.SIZE) * MapData.CELL
 const MAP_ROTATION := -PI * 0.25
 const DRAG_THRESHOLD := 4.0
 
@@ -118,6 +117,10 @@ func _bake_terrain() -> void:
 				color = Color(0.50, 0.42, 0.28)
 			MapData.OBSTACLE:
 				color = Color(0.075, 0.11, 0.085)
+			MapData.ROCK:
+				color = Color(0.20, 0.20, 0.19)
+			MapData.CRYSTAL:
+				color = Color(0.10, 0.28, 0.40)
 		image.set_pixel(cell.x, cell.y, color)
 	for node in game.resource_nodes:
 		if is_instance_valid(node) and node.cell.x >= 0 and node.cell.x < MapData.SIZE and node.cell.y >= 0 and node.cell.y < MapData.SIZE:

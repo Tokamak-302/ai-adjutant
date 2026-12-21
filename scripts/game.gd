@@ -16,6 +16,7 @@ var visual_enabled: bool = true
 var sfx_manager: Node = null
 var map_data: MapData
 var map_seed: int = 1
+var map_variant: int = 0
 var rng := RandomNumberGenerator.new()
 var sim_time: float = 0.0
 var speed: float = 1.0
@@ -75,14 +76,15 @@ func _process(delta: float) -> void:
 		if game_over:
 			break
 
-func start(p_seed: int, p_visual: bool = true, p_multi_ai: bool = false) -> void:
+func start(p_seed: int, p_visual: bool = true, p_multi_ai: bool = false, p_map_variant: int = 0) -> void:
 	visual_enabled = p_visual
 	multi_ai_mode = p_multi_ai
 	waves_enabled = not p_multi_ai
 	map_seed = p_seed
+	map_variant = clampi(p_map_variant, 0, MapData.MAP_COUNT - 1)
 	rng.seed = p_seed
 	map_data = MapData.new()
-	map_data.setup(p_seed)
+	map_data.setup(p_seed, map_variant)
 	sim_time = 0.0
 	speed = 1.0
 	paused = false
@@ -166,9 +168,11 @@ func _build_fog_overlay() -> void:
 	fog_overlay.call("update_grid", visible_cells, explored_cells)
 
 func _build_terrain() -> void:
+	var cell_size: float = MapData.CELL
+	var map_side: float = float(MapData.SIZE) * cell_size
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(160.0, 160.0)
+	plane.size = Vector2(map_side, map_side)
 	ground.mesh = plane
 	ground.position.y = -0.04
 	var gmat := StandardMaterial3D.new()
@@ -178,7 +182,7 @@ func _build_terrain() -> void:
 	terrain_root.add_child(ground)
 
 	var high_mesh := BoxMesh.new()
-	high_mesh.size = Vector3(4.0, 1.0, 4.0)
+	high_mesh.size = Vector3(cell_size, 1.0, cell_size)
 	var high_mat := StandardMaterial3D.new()
 	high_mat.albedo_color = Color(0.36, 0.33, 0.27)
 	high_mat.roughness = 0.95
@@ -191,7 +195,7 @@ func _build_terrain() -> void:
 		terrain_root.add_child(m)
 
 	var ramp_mesh := BoxMesh.new()
-	ramp_mesh.size = Vector3(4.0, 0.5, 4.0)
+	ramp_mesh.size = Vector3(cell_size, 0.5, cell_size)
 	var ramp_mat := StandardMaterial3D.new()
 	ramp_mat.albedo_color = Color(0.55, 0.47, 0.32)
 	ramp_mat.roughness = 0.9
@@ -218,20 +222,139 @@ func _build_terrain() -> void:
 	crown_mat.albedo_color = Color(0.12, 0.30, 0.14)
 	crown_mat.roughness = 1.0
 	crown_mesh.material = crown_mat
+
+	var rock_mesh := SphereMesh.new()
+	rock_mesh.radius = 1.05
+	rock_mesh.height = 2.1
+	rock_mesh.radial_segments = 7
+	rock_mesh.rings = 4
+	var rock_mat := StandardMaterial3D.new()
+	rock_mat.albedo_color = Color(0.32, 0.31, 0.30)
+	rock_mat.roughness = 0.98
+	rock_mesh.material = rock_mat
+	var rock_mesh_small := SphereMesh.new()
+	rock_mesh_small.radius = 0.62
+	rock_mesh_small.height = 1.25
+	rock_mesh_small.radial_segments = 6
+	rock_mesh_small.rings = 3
+	rock_mesh_small.material = rock_mat
+
+	var crystal_mesh := CylinderMesh.new()
+	crystal_mesh.top_radius = 0.06
+	crystal_mesh.bottom_radius = 0.46
+	crystal_mesh.height = 2.7
+	crystal_mesh.radial_segments = 6
+	var crystal_mat := StandardMaterial3D.new()
+	crystal_mat.albedo_color = Color(0.22, 0.62, 0.84)
+	crystal_mat.roughness = 0.35
+	crystal_mat.metallic = 0.25
+	crystal_mat.emission_enabled = true
+	crystal_mat.emission = Color(0.10, 0.42, 0.62)
+	crystal_mat.emission_energy_multiplier = 0.55
+	crystal_mesh.material = crystal_mat
+	var crystal_small := CylinderMesh.new()
+	crystal_small.top_radius = 0.04
+	crystal_small.bottom_radius = 0.27
+	crystal_small.height = 1.5
+	crystal_small.radial_segments = 5
+	crystal_small.material = crystal_mat
+
+	var visual_rng := RandomNumberGenerator.new()
+	visual_rng.seed = map_seed * 733 + map_variant * 97 + 11
 	for c in range(MapData.N):
-		if map_data.cells[c] != MapData.OBSTACLE:
+		var terrain_value: int = int(map_data.cells[c])
+		if not map_data.is_obstacle_value(terrain_value):
 			continue
 		var cell := Vector2i(c % MapData.SIZE, c / MapData.SIZE)
 		var w: Vector3 = map_data.cell_to_world(cell, false)
-		var trunk := MeshInstance3D.new()
-		trunk.mesh = trunk_mesh
-		trunk.position = Vector3(w.x, 0.95, w.z)
-		terrain_root.add_child(trunk)
-		var crown := MeshInstance3D.new()
-		crown.mesh = crown_mesh
-		crown.position = Vector3(w.x, 2.7, w.z)
-		terrain_root.add_child(crown)
-		_tree_entries.append({"cell": cell, "nodes": [trunk, crown]})
+		var nodes: Array = []
+		if terrain_value == MapData.ROCK:
+			for i in range(2):
+				var rock := MeshInstance3D.new()
+				rock.mesh = rock_mesh_small if i == 1 else rock_mesh
+				var rot: float = visual_rng.randf_range(0.0, TAU)
+				var offset: Vector3 = Vector3(visual_rng.randf_range(-0.9, 0.9), 0.42 if i == 1 else 0.62, visual_rng.randf_range(-0.9, 0.9))
+				rock.position = Vector3(w.x, 0.0, w.z) + offset
+				rock.rotation = Vector3(0.0, rot, visual_rng.randf_range(-0.18, 0.18))
+				rock.scale = Vector3(1.05, 0.82, 1.0) if i == 0 else Vector3(1.0, 0.8, 1.0)
+				terrain_root.add_child(rock)
+				nodes.append(rock)
+		elif terrain_value == MapData.CRYSTAL:
+			for i in range(3):
+				var crystal := MeshInstance3D.new()
+				crystal.mesh = crystal_small if i == 2 else crystal_mesh
+				var glyph: float = visual_rng.randf_range(0.0, TAU)
+				var radius: float = 0.0 if i == 0 else 0.85
+				var offset: Vector3 = Vector3(cos(glyph) * radius, 0.0, sin(glyph) * radius)
+				crystal.position = Vector3(w.x, 1.35 if i == 0 else 0.78, w.z) + offset
+				crystal.rotation = Vector3(visual_rng.randf_range(-0.22, 0.22), glyph, visual_rng.randf_range(-0.22, 0.22))
+				crystal.scale = Vector3(1.0, 1.0, 1.0) if i == 0 else Vector3(0.8, 0.85, 0.8)
+				terrain_root.add_child(crystal)
+				nodes.append(crystal)
+		else:
+			var trunk := MeshInstance3D.new()
+			trunk.mesh = trunk_mesh
+			trunk.position = Vector3(w.x, 0.95, w.z)
+			terrain_root.add_child(trunk)
+			var crown := MeshInstance3D.new()
+			crown.mesh = crown_mesh
+			crown.position = Vector3(w.x, 2.7, w.z)
+			crown.scale = Vector3(1.0, 1.0, 1.0) * visual_rng.randf_range(0.88, 1.10)
+			terrain_root.add_child(crown)
+			nodes.append(trunk)
+			nodes.append(crown)
+		_tree_entries.append({"cell": cell, "nodes": nodes})
+	_build_floor_decor()
+
+func _build_floor_decor() -> void:
+	# Purely visual, non-functional ground patches. They never affect navigation,
+	# vision, building placement, income or combat.
+	var tile_materials: Array[StandardMaterial3D] = []
+	var colors: Array[Color] = [
+		Color(0.28, 0.29, 0.27, 1.0),
+		Color(0.16, 0.27, 0.20, 1.0),
+		Color(0.11, 0.18, 0.24, 1.0),
+		Color(0.27, 0.22, 0.16, 1.0),
+	]
+	for color in colors:
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = color
+		mat.roughness = 1.0
+		tile_materials.append(mat)
+	var rune_mat := StandardMaterial3D.new()
+	rune_mat.albedo_color = Color(0.20, 0.42, 0.52, 1.0)
+	rune_mat.emission_enabled = true
+	rune_mat.emission = Color(0.10, 0.30, 0.38)
+	rune_mat.emission_energy_multiplier = 0.35
+	rune_mat.roughness = 0.8
+	var rune_mesh := TorusMesh.new()
+	rune_mesh.inner_radius = 0.45
+	rune_mesh.outer_radius = 0.68
+	rune_mesh.rings = 12
+	rune_mesh.ring_segments = 4
+	rune_mesh.material = rune_mat
+	for decor in map_data.floor_decor:
+		var cell: Vector2i = decor["cell"]
+		var w: Vector3 = map_data.cell_to_world(cell, false)
+		var kind: int = int(decor["kind"])
+		var angle: float = float(int(decor["rotation"])) * TAU / 8.0
+		if kind == 2:
+			var rune := MeshInstance3D.new()
+			rune.mesh = rune_mesh
+			rune.position = Vector3(w.x, 0.012, w.z)
+			rune.rotation = Vector3(PI * 0.5, angle, 0.0)
+			rune.scale = Vector3.ONE * float(decor["scale"])
+			terrain_root.add_child(rune)
+		else:
+			var patch := MeshInstance3D.new()
+			var quad := PlaneMesh.new()
+			quad.size = Vector2(MapData.CELL * (0.58 if kind == 0 else 0.44), MapData.CELL * (0.24 if kind == 0 else 0.32))
+			quad.material = tile_materials[kind]
+			patch.mesh = quad
+			patch.position = Vector3(w.x, 0.010 + 0.002 * kind, w.z)
+			patch.rotation = Vector3(0.0, angle, 0.0)
+			patch.scale = Vector3.ONE * float(decor["scale"])
+			terrain_root.add_child(patch)
 
 func get_vision_seers(team: int) -> Array[Dictionary]:
 	var seers: Array[Dictionary] = []
@@ -428,7 +551,7 @@ func get_friendly_pings() -> Array[Dictionary]:
 	return pings
 
 func place_starting_near(team: int, kind: String, near_pos: Vector3, radius_cells: int, barracks_type: String = "") -> Building:
-	var site := find_build_site(team, kind, near_pos, radius_cells, 0.0, 18.0, true)
+	var site := find_build_site(team, kind, near_pos, radius_cells, 0.0, GameData.BASE_BUILD_RADIUS, true)
 	if site.x < 0:
 		return null
 	var b := place_building(team, kind, site, barracks_type, true)
@@ -437,25 +560,35 @@ func place_starting_near(team: int, kind: String, near_pos: Vector3, radius_cell
 	return b
 
 func _spawn_creeps() -> void:
+	var creep_rng := RandomNumberGenerator.new()
+	creep_rng.seed = map_seed * 271 + map_variant * 1013 + 59
 	for ci in range(map_data.clusters.size()):
 		var cluster: Dictionary = map_data.clusters[ci]
 		if not bool(cluster["guarded"]):
 			continue
 		var center_cell: Vector2i = cluster["center"]
-		var positions: Array[Vector2i] = [center_cell + Vector2i(-3, 1), center_cell + Vector2i(3, -1)]
-		for i in range(positions.size()):
-			var cell: Vector2i = _find_open_cell(positions[i], 2, false)
+		var guard_count: int = creep_rng.randi_range(2, 4)
+		for i in range(guard_count):
+			var angle: float = creep_rng.randf_range(0.0, TAU)
+			var dist: float = creep_rng.randf_range(2.6, 4.6)
+			var want := center_cell + Vector2i(roundi(cos(angle) * dist), roundi(sin(angle) * dist))
+			var cell: Vector2i = _find_open_cell(want, 2, false)
 			if cell.x >= 0:
-				var u := spawn_unit(2, "ranged" if i == 0 else "melee", map_data.cell_to_world(cell, true), true)
+				var unit_type: String = "ranged" if creep_rng.randf() < 0.42 else "melee"
+				var u := spawn_unit(2, unit_type, map_data.cell_to_world(cell, true), true)
 				if u != null:
 					u.order_hold_at(map_data.cell_to_world(cell, false))
 	for sp in special_points:
 		var center: Vector2i = sp.cell
-		var positions: Array[Vector2i] = [center + Vector2i(-4, 0), center + Vector2i(4, 1), center + Vector2i(0, 4)]
-		for i in range(positions.size()):
-			var cell: Vector2i = _find_open_cell(positions[i], 2, false)
+		var guard_count: int = creep_rng.randi_range(2, 4)
+		for i in range(guard_count):
+			var angle: float = creep_rng.randf_range(0.0, TAU)
+			var dist: float = creep_rng.randf_range(3.0, 5.2)
+			var want := center + Vector2i(roundi(cos(angle) * dist), roundi(sin(angle) * dist))
+			var cell: Vector2i = _find_open_cell(want, 2, false)
 			if cell.x >= 0:
-				var u := spawn_unit(2, "ranged" if i != 1 else "melee", map_data.cell_to_world(cell, true), true)
+				var unit_type: String = "ranged" if i == 0 else ("ranged" if creep_rng.randf() < 0.35 else "melee")
+				var u := spawn_unit(2, unit_type, map_data.cell_to_world(cell, true), true)
 				if u != null:
 					u.order_hold_at(map_data.cell_to_world(cell, false))
 
@@ -468,7 +601,7 @@ func _find_open_cell(center: Vector2i, radius: int, for_building: bool) -> Vecto
 				var c := center + Vector2i(dx, dy)
 				if not map_data.in_bounds(c):
 					continue
-				if map_data.cells[map_data.idx(c)] == MapData.OBSTACLE:
+				if map_data.is_obstacle_value(int(map_data.cells[map_data.idx(c)])):
 					continue
 				if map_data.occupied[map_data.idx(c)] != 0:
 					continue

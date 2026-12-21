@@ -96,6 +96,9 @@ var _selection_timer: float = 0.0
 var _selection_entities: Array = []
 var command_target_team: int = -1
 var target_buttons: Dictionary = {}
+var selected_map_variant: int = 0
+var map_buttons: Array[Button] = []
+var map_desc_label: Label = null
 
 # Top strip
 var top_bar: PanelContainer
@@ -300,7 +303,7 @@ func _build_top_bar() -> void:
 	resource_label.custom_minimum_size = Vector2(142.0, 0.0)
 	row.add_child(resource_label)
 
-	army_label = _label("部队 0/60", 14, C_TEXT)
+	army_label = _label("部队 0/%d" % GameData.UNIT_CAP, 14, C_TEXT)
 	army_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	army_label.custom_minimum_size = Vector2(96.0, 0.0)
 	row.add_child(army_label)
@@ -741,8 +744,8 @@ func _build_help_overlay() -> void:
 	body.add_theme_font_size_override("normal_font_size", 14)
 	body.add_theme_font_size_override("bold_font_size", 14)
 	body.add_theme_color_override("default_color", C_TEXT)
-	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。指令面板上方可切换指挥对象（所有AI / 单个盟友）；小地图可左键/中键拖动平移、右键跳转镜头。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围。
-[color=#62ccff]经济与自动指令[/color] AI 自动训练农民派驻矿脉（每条 1 人、吸收 +25%，主基地 5 条矿脉）。自动侦察/进攻/扩张会先显示 Ping，3 秒后执行；取消该 Ping 即取消行动。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地
+	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。指令面板上方可切换指挥对象（所有AI / 单个盟友）；小地图可左键/中键拖动平移、右键跳转镜头。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围；选中防守或产能指令时会显示己方总部的建造范围，产能指令还会让 AI 在 30 秒内优先补兵营。
+[color=#62ccff]经济与自动指令[/color] AI 自动训练农民派驻矿脉（每条 1 人、吸收 +25%，主基地 5 条矿脉）。自动侦察/进攻/扩张会先显示 Ping，3 秒后执行；取消该 Ping 即取消行动。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]地图[/color] 开始菜单三选一（Concord LE / Celestial Bastion / Big Game Hunter）：56×56，基地与出生高地固定，矿脉、障碍、中立生物和特殊点每局随机；人口上限 100。\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地
 [color=#62ccff]小地图[/color] 左键或按住中键拖动平移镜头，右键跳转镜头（不会取消已选指令）\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位、建筑、资源点和特殊中立点查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n[color=#ffd27a]性格[/color] 右上角「性格」按钮可实时调整盟友 AI 的进攻意愿、扩张意愿、应急资源和出兵配比（敌方不可调整）\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方（含盟友）全部总部被毁。\n2 名 AI 盟友协同作战，对抗 2 名敌方 AI 指挥官。[/color]"
 	column.add_child(body)
 	var button_row: HBoxContainer = HBoxContainer.new()
@@ -845,6 +848,23 @@ func _build_start_overlay() -> void:
 	intro.add_theme_color_override("default_color", C_TEXT)
 	intro.text = "[color=#9fb3c8]你没有自己的基地和部队，也不能直接微操。[/color]\n[color=#dce7f2]你是战略指挥官：用 8 种战略指令改变 AI 盟友的计划。它会自行运营、造兵、侦察、攻防、回防和换家，并在右侧告诉你为什么听、为什么拒绝。[/color]\n[color=#f2cc70]2 名 AI 盟友 vs 2 名敌方 AI 指挥官 · 在指令面板上方选择指挥对象 · 摧毁敌方全部总部获胜。[/color]"
 	column.add_child(intro)
+
+	var map_title: Label = _label("选择地图（宏观布局固定，矿脉、障碍、中立生物与特殊点每局随机） · 人口上限 100", 13, C_GOLD)
+	column.add_child(map_title)
+	var map_row: HBoxContainer = HBoxContainer.new()
+	map_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	map_row.add_theme_constant_override("separation", 8)
+	for i in range(MapData.MAP_COUNT):
+		var map_button: Button = _button(MapData.MAP_NAMES[i], Vector2(252.0, 38.0), 14)
+		map_button.toggle_mode = true
+		map_button.button_pressed = i == selected_map_variant
+		map_button.pressed.connect(_on_map_button_pressed.bind(i))
+		map_buttons.append(map_button)
+		map_row.add_child(map_button)
+	column.add_child(map_row)
+	map_desc_label = _label(MapData.MAP_DESCRIPTIONS[selected_map_variant], 12, C_DIM, true)
+	map_desc_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(map_desc_label)
 
 	var grid: GridContainer = GridContainer.new()
 	grid.columns = 2
@@ -2088,6 +2108,19 @@ func is_result_open() -> bool:
 
 func is_start_menu_open() -> bool:
 	return start_overlay != null and start_overlay.visible
+
+func get_selected_map_variant() -> int:
+	return selected_map_variant
+
+func select_map_variant(index: int) -> void:
+	selected_map_variant = clampi(index, 0, MapData.MAP_COUNT - 1)
+	for i in range(map_buttons.size()):
+		map_buttons[i].button_pressed = i == selected_map_variant
+	if map_desc_label != null and selected_map_variant < MapData.MAP_DESCRIPTIONS.size():
+		map_desc_label.text = MapData.MAP_DESCRIPTIONS[selected_map_variant]
+
+func _on_map_button_pressed(index: int) -> void:
+	select_map_variant(index)
 
 func request_start() -> void:
 	if is_start_menu_open():

@@ -34,6 +34,7 @@ func _run() -> void:
 		print("econ expand ping result=%s" % str(ping_result))
 	var hq2_time: float = -1.0
 	var pop60_time: float = -1.0
+	var pop_cap_time: float = -1.0
 	var peak_units: int = 0
 	for step in range(steps):
 		game.step_sim(Game.FIXED_DT)
@@ -48,6 +49,9 @@ func _run() -> void:
 		if pop60_time < 0.0 and units_now >= 60:
 			pop60_time = game.sim_time
 			print("econ pop 60 at t=%.1f" % pop60_time)
+		if pop_cap_time < 0.0 and units_now >= GameData.UNIT_CAP:
+			pop_cap_time = game.sim_time
+			print("econ pop cap %d at t=%.1f" % [GameData.UNIT_CAP, pop_cap_time])
 		if step % 600 == 0:
 			print("econ t=%.1f units=%d peak=%d hqs=%d barracks=%d towers=%d res=%.0f income=%.2f" % [
 				game.sim_time,
@@ -59,10 +63,12 @@ func _run() -> void:
 				float(game.team_resources[0]),
 				game.get_income_rate(0),
 			])
-	print("econ end t=%.1f hq2=%.1f pop60=%.1f peak=%d final_units=%d hqs=%d barracks=%d towers=%d res=%.0f income=%.2f" % [
+	print("econ end t=%.1f hq2=%.1f pop60=%.1f popcap=%d@%.1f peak=%d final_units=%d hqs=%d barracks=%d towers=%d res=%.0f income=%.2f" % [
 		game.sim_time,
 		hq2_time,
 		pop60_time,
+		GameData.UNIT_CAP,
+		pop_cap_time,
 		peak_units,
 		game.get_team_unit_count(0),
 		game.get_team_hqs(0).size(),

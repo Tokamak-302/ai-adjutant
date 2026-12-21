@@ -31,6 +31,9 @@ const SCOUT_AVOID_TOWER_MARGIN := 12.0
 const SCOUT_AVOID_DETECTION_BONUS := 3.0
 const AUTO_PING_DELAY := 3.0
 const AUTO_PING_COOLDOWN := 15.0
+## After an accepted production ping the commander briefly puts new production
+## capacity ahead of every other non-emergency build.
+const PRODUCTION_PRIORITY_TIME := 30.0
 const EXPAND_CLUSTER_RADIUS := 32.0
 const MAX_HQ_TARGET := 3
 const TOWER_TARGET := 2
@@ -71,6 +74,7 @@ var sim_time: float = 0.0
 # --- Economy / production -------------------------------------------------
 var production_cycle: int = 1
 var reserve_for_build: float = 0.0
+var production_priority_until: float = 0.0
 ## Test hooks: when false the commander never launches autonomous attacks.
 var auto_attack_enabled: bool = true
 var build_note: String = ""
@@ -769,6 +773,8 @@ func _desired_barracks_count() -> int:
 	var prod: Dictionary = _accepted_ping("production")
 	if not prod.is_empty():
 		desired = maxi(desired, _barracks_type_count(String(prod["barracks_type"])) + 1)
+	if sim_time < production_priority_until:
+		desired = maxi(desired, _own_barracks_total() + 1)
 	return clampi(desired, 2, MAX_BARRACKS)
 
 func _missing_desired_barracks_type() -> String:
@@ -779,7 +785,9 @@ func _missing_desired_barracks_type() -> String:
 	for t in BARRACK_BUILD_ORDER:
 		if _barracks_type_count(t) == 0:
 			return t
-	return ""
+	# All six types already exist: still add capacity while a production
+	# priority window (or a production ping) asks for another barracks.
+	return _first_missing_type()
 
 func _cycle_target(unit_type: String) -> int:
 	var ratio: float = _unit_ratio(unit_type)
@@ -840,6 +848,51 @@ func _strategy_build() -> void:
 	# which caused it to pile up resources whenever it also had a tactical ping or
 	# was under attack.
 
+	# Explicit "产能" ping: production capacity is the top building priority.
+	var prod: Dictionary = _accepted_ping("production")
+	if not prod.is_empty():
+		var has_prod_building: bool = false
+		var prod_bid: int = int(prod.get("building_id", 0))
+		if prod_bid != 0:
+			for b in game.get_team_buildings(team):
+				var existing: Building = b
+				if existing.get_instance_id() == prod_bid and existing.alive:
+					has_prod_building = true
+					break
+		if not has_prod_building:
+			var barracks_cost: float = game.building_cost("barracks")
+			if spendable >= barracks_cost:
+				var bt: String = String(prod["barracks_type"])
+				var site: Vector2i = Vector2i(int(prod.get("site_x", -1)), int(prod.get("site_y", -1)))
+				if site.x < 0:
+					site = _find_production_site(prod["pos"])
+				var built: Building = _place_barracks(bt, site, int(prod["id"]))
+				if built == null:
+					site = _find_production_site(prod["pos"])
+					built = _place_barracks(bt, site, int(prod["id"]))
+				if built == null:
+					reserve_for_build = barracks_cost
+					build_note = "产能扩建没有空位"
+				return
+			reserve_for_build = barracks_cost
+			build_note = "按指令攒钱补兵营"
+			return
+	# A fresh production ping temporarily puts more capacity ahead of every
+	# other non-emergency project, including extra barracks beyond the usual
+	# planned-army targets.
+	if not prod.is_empty() or sim_time < production_priority_until:
+		var capacity_type: String = _missing_desired_barracks_type()
+		if capacity_type != "":
+			var cap_cost: float = game.building_cost("barracks")
+			if spendable >= cap_cost:
+				var cap_site: Vector2i = _find_barracks_site(capacity_type)
+				if cap_site.x >= 0:
+					if _place_barracks(capacity_type, cap_site, 0) != null:
+						return
+			reserve_for_build = cap_cost
+			build_note = "产能优先：攒钱补%s兵营" % GameData.unit_label(capacity_type)
+			return
+
 	# Explicit "防守" ping: only add a defense tower near the marked point.
 	# It never changes troop orders, formation state or attack plans.
 	var defend_ping: Dictionary = _accepted_ping("defend")
@@ -861,27 +914,6 @@ func _strategy_build() -> void:
 			build_note = "防御塔暂时没有空位"
 			return
 		build_note = "按指令攒钱补防御塔"
-		return
-
-	# Explicit "产能" ping: get the requested barracks started first.
-	var prod: Dictionary = _accepted_ping("production")
-	if not prod.is_empty():
-		var barracks_cost: float = game.building_cost("barracks")
-		if spendable >= barracks_cost:
-			var bt: String = String(prod["barracks_type"])
-			var site: Vector2i = Vector2i(int(prod.get("site_x", -1)), int(prod.get("site_y", -1)))
-			if site.x < 0:
-				site = _find_production_site(prod["pos"])
-			var built: Building = _place_barracks(bt, site, int(prod["id"]))
-			if built == null:
-				site = _find_production_site(prod["pos"])
-				built = _place_barracks(bt, site, int(prod["id"]))
-			if built == null:
-				reserve_for_build = barracks_cost
-				build_note = "产能扩建没有空位"
-			return
-		reserve_for_build = barracks_cost
-		build_note = "按指令攒钱补兵营"
 		return
 
 	# Explicit "扩张" ping.
@@ -1793,6 +1825,8 @@ func _decide_ping(ping: Dictionary) -> void:
 	ping["status"] = "accepted"
 	ping["accepted_at"] = sim_time
 	ping["reason"] = ""
+	if type == "production":
+		production_priority_until = maxf(production_priority_until, sim_time + PRODUCTION_PRIORITY_TIME)
 	for key in verdict.keys():
 		if key != "ok":
 			ping[key] = verdict[key]

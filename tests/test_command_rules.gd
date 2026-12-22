@@ -130,8 +130,9 @@ func _test_auto_scout_continue() -> void:
 	task = _ai.scout_tasks[0]
 	_ai._complete_scout_task(task)
 	_check("completed auto scout ping is finished", String(_ai.pings_by_id.get(old_id, {}).get("status", "")) == "completed", "status=%s" % str(_ai.pings_by_id.get(old_id, {}).get("status", "")))
+	_check("completed auto scout starts the 60s auto-scout cooldown", _ai._auto_scout_ready_at > _ai.game.sim_time, "ready_at=%.1f now=%.1f" % [_ai._auto_scout_ready_at, _ai.game.sim_time])
 	var follow_up: Dictionary = _find_auto_ping("scout", ["pending"])
-	_check("completed auto scout queues a nearby follow-up preview", not follow_up.is_empty() and int(follow_up.get("id", 0)) != old_id, "follow_up=%s tasks=%d" % [str(follow_up.get("id", 0)), _ai.scout_tasks.size()])
+	_check("auto-scout cooldown suppresses immediate chained scouting", follow_up.is_empty(), "follow_up=%s tasks=%d" % [str(follow_up.get("id", 0)), _ai.scout_tasks.size()])
 
 func _test_manual_scout_queue() -> void:
 	_new_game(45)

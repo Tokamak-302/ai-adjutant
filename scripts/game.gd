@@ -1011,9 +1011,6 @@ func find_nearest_enemy(attacker: Entity, radius: float, can_attack_air: bool, i
 	for u in units:
 		if not u.alive or GameData.teams_allied(u.team, attacker.team):
 			continue
-		# Workers are economy units, never automatic targets.
-		if u.is_worker():
-			continue
 		if u.team == GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:
 			continue
 		if u.team != GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:

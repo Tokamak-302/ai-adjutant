@@ -78,11 +78,12 @@ func _test_math_assignment_training() -> void:
 	_check("a different vein accepts the second worker", game.assign_worker_to_node(worker_b, nodes[1]))
 	_check("two posted workers give two +25% bonuses", is_equal_approx(game.get_income_rate(0), 11.25 + 2.0 * 2.25 * 0.25))
 
-	# Worker spawn must not become a target for combat units.
+	# Workers cannot seek targets themselves, but enemy combat units and towers must be able to acquire them.
 	var melee: Unit = game.spawn_unit(0, "melee", nodes[2].get_horizontal_position() + Vector3(2.0, 0.0, 0.0))
 	var enemy_worker: Unit = game.spawn_unit(1, GameData.WORKER_TYPE, nodes[2].get_horizontal_position() + Vector3(2.5, 0.0, 0.0))
 	var acquired: Entity = game.find_nearest_enemy(melee, 4.0, false, false)
-	_check("nearest-enemy acquisition ignores workers", acquired == null, str(acquired))
+	_check("nearest-enemy acquisition can target workers", acquired == enemy_worker, str(acquired))
+	_check("a worker does not acquire targets itself", enemy_worker.target == null, str(enemy_worker.target))
 
 	# HQ worker queue and training time.
 	var hq: Building = game.get_active_hqs(0)[0]

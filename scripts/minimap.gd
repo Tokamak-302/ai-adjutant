@@ -230,8 +230,9 @@ func _draw() -> void:
 		elif ping_status == "rejected":
 			ping_color = Color(1.0, 0.25, 0.22, 0.95)
 		var ping_pos: Vector2 = world_to_screen(ping.get("pos", Vector3.ZERO))
-		draw_arc(ping_pos, 5.5, 0.0, TAU, 20, ping_color, 1.6, true)
-		draw_circle(ping_pos, 1.3, ping_color)
+		var ping_type: String = String(ping.get("type", ""))
+		var ping_def: Dictionary = GameData.PINGS.get(ping_type, {})
+		_draw_ping_shape(ping_pos, String(ping_def.get("shape", "ring")), ping_color)
 
 	if camera_polygon.size() >= 3:
 		var closed: PackedVector2Array = PackedVector2Array(camera_polygon)
@@ -270,3 +271,57 @@ func _gui_input(event: InputEvent) -> void:
 		if _drag_moved:
 			map_dragged.emit(screen_to_world(motion.position))
 			accept_event()
+
+func _draw_ping_shape(center: Vector2, shape: String, color: Color) -> void:
+	# The minimap repeats each ping type's cursor silhouette so pending beacons are
+	# recognizable without switching to the world view.
+	_draw_ping_shape_inner(center + Vector2(0.0, 1.0), shape, Color(0.0, 0.0, 0.0, 0.7), 3.2)
+	_draw_ping_shape_inner(center, shape, color, 1.5)
+	draw_circle(center, 1.15, color)
+
+func _draw_ping_shape_inner(pos: Vector2, shape: String, color: Color, width: float) -> void:
+	match shape:
+		"crosshair":
+			draw_arc(pos, 4.4, 0.0, TAU, 20, color, width, true)
+			for angle in [0.0, PI * 0.5, PI, PI * 1.5]:
+				var dir: Vector2 = Vector2.RIGHT.rotated(angle)
+				draw_line(pos + dir * 5.2, pos + dir * 7.4, color, width, true)
+		"star":
+			var star: PackedVector2Array = PackedVector2Array()
+			for i in range(11):
+				var angle: float = -PI * 0.5 + float(i) * PI / 5.0
+				var radius: float = 6.8 if i % 2 == 0 else 3.0
+				star.append(pos + Vector2.RIGHT.rotated(angle) * radius)
+			draw_polyline(star, color, width, true)
+		"shield":
+			var shield: PackedVector2Array = PackedVector2Array([
+				pos + Vector2(-3.2, -3.8), pos + Vector2(3.2, -3.8), pos + Vector2(3.7, 0.0),
+				pos + Vector2(2.0, 2.9), pos + Vector2(0.0, 4.5), pos + Vector2(-2.0, 2.9),
+				pos + Vector2(-3.7, 0.0), pos + Vector2(-3.2, -3.8),
+			])
+			draw_polyline(shield, color, width, true)
+		"flag":
+			draw_line(pos + Vector2(0.0, -7.0), pos + Vector2(0.0, 7.0), color, width, true)
+			draw_polyline(PackedVector2Array([pos + Vector2(0.0, -6.5), pos + Vector2(5.2, -4.2), pos + Vector2(0.0, -1.9)]), color, width, true)
+			draw_line(pos + Vector2(-1.9, 6.6), pos + Vector2(1.9, 6.6), color, width, true)
+		"chevron":
+			draw_polyline(PackedVector2Array([pos + Vector2(-5.2, -5.6), pos + Vector2(0.0, -0.4), pos + Vector2(5.2, -5.6)]), color, width, true)
+			draw_polyline(PackedVector2Array([pos + Vector2(-5.2, 0.0), pos + Vector2(0.0, 5.2), pos + Vector2(5.2, 0.0)]), color, width, true)
+		"eye":
+			draw_arc(pos, 6.2, deg_to_rad(200.0), deg_to_rad(340.0), 14, color, width, true)
+			draw_arc(pos, 6.2, deg_to_rad(20.0), deg_to_rad(160.0), 14, color, width, true)
+			draw_arc(pos, 2.2, 0.0, TAU, 16, color, width, true)
+		"diamond":
+			var diamond: PackedVector2Array = PackedVector2Array([
+				pos + Vector2(0.0, -6.6), pos + Vector2(5.8, 0.0),
+				pos + Vector2(0.0, 6.6), pos + Vector2(-5.8, 0.0), pos + Vector2(0.0, -6.6),
+			])
+			draw_polyline(diamond, color, width, true)
+		"gear":
+			draw_arc(pos, 4.2, 0.0, TAU, 20, color, width, true)
+			draw_arc(pos, 1.8, 0.0, TAU, 12, color, width, true)
+			for i in range(8):
+				var dir: Vector2 = Vector2.RIGHT.rotated(float(i) * PI / 4.0)
+				draw_line(pos + dir * 4.8, pos + dir * 7.1, color, width, true)
+		_:
+			draw_arc(pos, 5.5, 0.0, TAU, 20, color, width, true)

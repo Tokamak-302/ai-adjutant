@@ -31,6 +31,17 @@ const SCOUT_AVOID_TOWER_MARGIN := 12.0
 const SCOUT_AVOID_DETECTION_BONUS := 3.0
 const AUTO_PING_DELAY := 3.0
 const AUTO_PING_COOLDOWN := 15.0
+const AUTO_SCOUT_INTERVAL := 60.0
+# Ally support: only step in when the teammate is at parity or behind in the
+# fight; assist with at most half the available force for a small deficit and
+# with the main force when the teammate is heavily outmatched.
+const ALLY_SUPPORT_BASE_RADIUS := 26.0
+const ALLY_SUPPORT_FIELD_RADIUS := 22.0
+const ALLY_SUPPORT_PARITY_RATIO := 1.05
+const ALLY_SUPPORT_MAIN_RATIO := 0.65
+const ALLY_SUPPORT_MIN_ENEMY_POWER := 25.0
+const ALLY_SUPPORT_HOLD_TIME := 3.0
+const ALLY_SUPPORT_DAMAGE_WINDOW := 3.5
 ## After an accepted production ping the commander briefly puts new production
 ## capacity ahead of every other non-emergency build.
 const PRODUCTION_PRIORITY_TIME := 30.0
@@ -44,6 +55,7 @@ const ATTACK_POWER_MIN := 8
 const UPGRADE_POWER_MIN := 12
 const EXPAND_POWER_MIN := 16
 const ATTACK_RETRY_COOLDOWN := 15.0
+const EXPAND_FOLLOWUP_BUFFER := 8.0
 const DOOM_PUSH_ARMY := 22
 const STAGING_RADIUS := 12.0
 const REINFORCE_MIN := 4
@@ -150,6 +162,17 @@ var active_scout_pings: Array[int] = []
 var enemy_recon_time: float = -999.0
 var _scout_retry_at: float = 0.0
 var _auto_ping_cancel_until: Dictionary = {}
+var _auto_scout_ready_at: float = 0.0
+
+# --- Ally support ----------------------------------------------------------
+var ally_support_team: int = -1
+var ally_support_mode: String = ""
+var ally_support_target: Vector3 = Vector3.ZERO
+var ally_support_ids: Array[int] = []
+var ally_support_main: bool = false
+var _ally_support_hold_until: float = -1.0
+var _ally_unit_hp: Dictionary = {}
+var _ally_damage_marks: Dictionary = {}
 
 # --- Special points -------------------------------------------------------
 var special_target_index: int = -1
@@ -229,6 +252,36 @@ func _retreat_ratio() -> float:
 
 func _expand_min() -> int:
 	return int(round(lerpf(28.0, 8.0, clampf(float(personality.get("expansion", 60.0)) / 100.0, 0.0, 1.0))))
+
+func _expansion_army_need() -> int:
+	var need: int = _expand_min()
+	var hq_count: int = game.get_team_hqs(team).size()
+	# Expansion-focused commanders take their second base earlier; after that a
+	# buffer prevents spending the whole army on two expansions back-to-back.
+	if hq_count <= 1 and float(personality.get("expansion", 60.0)) >= 70.0:
+		need = maxi(4, need - 2)
+	if hq_count >= 2:
+		need += int(round(EXPAND_FOLLOWUP_BUFFER))
+	return need
+
+func _expansion_barracks_need() -> int:
+	if game.get_team_hqs(team).size() <= 1 and float(personality.get("expansion", 60.0)) >= 70.0:
+		return 3
+	return 4
+
+func _own_hq_constructing() -> bool:
+	for hq in _own_hqs():
+		if hq.constructing:
+			return true
+	return false
+
+func _expansion_vacuum_reason() -> String:
+	if _own_hq_constructing():
+		return "上一座总部还在建造，暂缓连续扩张"
+	var hq_count: int = game.get_team_hqs(team).size()
+	if hq_count >= 2 and planned_army < _expansion_army_need():
+		return "兵力不足，暂缓连续扩张"
+	return ""
 
 func _max_hq_target() -> int:
 	return 2 if float(personality.get("expansion", 60.0)) < 35.0 else 3
@@ -989,7 +1042,7 @@ func _strategy_build() -> void:
 					build_note = "攒钱升级总部"
 					return
 
-	if planned_army >= _expand_min() and _own_barracks_total() >= 4 and game.get_team_hqs(team).size() < _max_hq_target():
+	if planned_army >= _expansion_army_need() and _own_barracks_total() >= _expansion_barracks_need() and game.get_team_hqs(team).size() < _max_hq_target() and _expansion_vacuum_reason() == "":
 		var ci: int = _pick_expansion_cluster()
 		if ci >= 0:
 			var hq_cost: float = game.building_cost("hq")
@@ -1091,19 +1144,42 @@ func _pick_expansion_cluster() -> int:
 	var best_distance: float = INF
 	for ci in known_clusters.keys():
 		var index: int = int(ci)
-		if index < 2:
+		if index < 0 or index >= map_data.clusters.size():
 			continue
 		var cluster: Dictionary = known_clusters[index]
-		if int(cluster.get("owner", -1)) != -1:
-			continue
 		var center: Vector3 = cluster["center"]
 		if _own_hq_near(center, 24.0):
+			continue
+		var owner: int = _cluster_actual_owner(index)
+		if owner == team:
+			continue
+		if owner >= 0 and _team_has_hq_near(owner, center, 24.0):
+			# An ally/enemy base still stands here; only an abandoned cluster is
+			# safe to take over.
 			continue
 		var distance: float = _dist_xz(own_base, center)
 		if distance < best_distance:
 			best_distance = distance
 			best_ci = index
 	return best_ci
+
+func _cluster_actual_owner(ci: int) -> int:
+	if ci < 0 or ci >= map_data.clusters.size():
+		return -1
+	for n in game.cluster_nodes.get(ci, []):
+		var node: ResourceNode = n
+		if node != null and node.team >= 0 and node.team != GameData.TEAM_NEUTRAL:
+			return node.team
+	return -1
+
+func _team_has_hq_near(owner_team: int, pos: Vector3, radius: float) -> bool:
+	if owner_team < 0:
+		return false
+	for b in game.get_team_hqs(owner_team):
+		var building: Building = b
+		if building.alive and _dist_xz(building.global_position, pos) <= radius:
+			return true
+	return false
 
 func _own_hq_near(pos: Vector3, radius: float) -> bool:
 	for b in game.get_team_buildings(team):
@@ -1757,6 +1833,8 @@ func _has_open_auto_ping(type: String) -> bool:
 func _auto_ping_allowed(type: String) -> bool:
 	if sim_time < float(_auto_ping_cancel_until.get(type, -1.0)):
 		return false
+	if type == "scout" and sim_time < _auto_scout_ready_at:
+		return false
 	return _find_open_ping_of_type(type).is_empty()
 
 func _issue_auto_ping(type: String, pos: Vector3) -> Dictionary:
@@ -1764,7 +1842,10 @@ func _issue_auto_ping(type: String, pos: Vector3) -> Dictionary:
 		return {}
 	if not _auto_ping_allowed(type):
 		return {}
-	return receive_ping(type, pos, true)
+	var issued: Dictionary = receive_ping(type, pos, true)
+	if type == "scout" and bool(issued.get("ok", false)):
+		_auto_scout_ready_at = sim_time + AUTO_SCOUT_INTERVAL
+	return issued
 
 func _cancel_pending_auto_pings(type: String) -> void:
 	for id in pings_by_id.keys():
@@ -1881,15 +1962,20 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 			var center: Vector3 = known_clusters[ci]["center"] if known_here else map_data.cell_to_world(map_data.clusters[ci]["center"], true)
 			if _dist_xz(center, pos) > EXPAND_CLUSTER_RADIUS:
 				return {"ok": false, "reason": "离资源点太远，总部吸不到资源"}
-			var owner_value: int = int(known_clusters[ci].get("owner", -1)) if known_here else int(map_data.clusters[ci].get("start_team", -1))
-			if GameData.teams_allied(owner_value, team) or _own_hq_near(center, 24.0):
+			var owner_value: int = _cluster_actual_owner(ci)
+			if owner_value == team or _own_hq_near(center, 24.0):
 				return {"ok": false, "reason": "那里已经是我们的地盘了"}
-			if _is_enemy_team(owner_value):
+			if owner_value >= 0 and _team_has_hq_near(owner_value, center, 24.0):
+				if GameData.teams_allied(owner_value, team):
+					return {"ok": false, "reason": "友军总部还在附近，那里已由盟友经营"}
 				return {"ok": false, "reason": "那里还在敌方控制下，先打下来再说"}
 			if _find_expansion_site(ci).x < 0:
 				return {"ok": false, "reason": "那里没有能放下总部的空地"}
 			if game.get_team_hqs(team).size() >= _max_hq_target():
 				return {"ok": false, "reason": "总部已经够多了"}
+			var vacuum: String = _expansion_vacuum_reason()
+			if vacuum != "":
+				return {"ok": false, "reason": vacuum}
 			return {"ok": true, "cluster_index": ci}
 		"defend":
 			var half_range: float = _tower_spacing_radius()
@@ -2633,6 +2719,228 @@ func _retreat_group() -> Array[Unit]:
 	return _field_units()
 
 # ---------------------------------------------------------------------------
+# Ally support
+# ---------------------------------------------------------------------------
+
+func _update_ally_support() -> void:
+	# Both allied pairs use the same reinforcement logic, so an enemy commander
+	# also comes to the aid of its teammate.
+	if game == null or GameData.allied_teams(team).size() <= 1:
+		_clear_ally_support()
+		return
+	_prune_ally_support_units()
+	_observe_ally_damage()
+	if not _ally_support_allowed():
+		_clear_ally_support()
+		return
+	var need: Dictionary = _ally_support_need()
+	if not need.is_empty():
+		_apply_ally_support(need)
+		_ally_support_hold_until = sim_time + ALLY_SUPPORT_HOLD_TIME
+		return
+	if ally_support_ids.is_empty():
+		return
+	if sim_time >= _ally_support_hold_until:
+		_clear_ally_support()
+
+func _ally_support_allowed() -> bool:
+	if game_over or base_threat:
+		return false
+	if squad_state == "retreating":
+		return false
+	if String(current_goal.get("mode", "")) == "retreat":
+		return false
+	if not _accepted_ping("retreat").is_empty():
+		return false
+	return true
+
+func _prune_ally_support_units() -> void:
+	if ally_support_ids.is_empty():
+		return
+	var alive: Dictionary = {}
+	for u in game.get_team_units(team):
+		alive[u.get_instance_id()] = true
+	for i in range(ally_support_ids.size() - 1, -1, -1):
+		if not alive.has(ally_support_ids[i]):
+			ally_support_ids.remove_at(i)
+	if ally_support_ids.is_empty():
+		_clear_ally_support()
+
+func _observe_ally_damage() -> void:
+	var seen: Dictionary = {}
+	for ally_team in GameData.allied_teams(team):
+		if ally_team == team:
+			continue
+		for u in game.get_team_units(ally_team):
+			var id: int = u.get_instance_id()
+			seen[id] = true
+			var hp: float = u.hp
+			if _ally_unit_hp.has(id) and hp < float(_ally_unit_hp[id]) - 0.5:
+				_ally_damage_marks[id] = sim_time + ALLY_SUPPORT_DAMAGE_WINDOW
+			_ally_unit_hp[id] = hp
+	for id in _ally_unit_hp.keys():
+		if not seen.has(id):
+			_ally_unit_hp.erase(id)
+	for id in _ally_damage_marks.keys():
+		if not seen.has(id) or sim_time >= float(_ally_damage_marks[id]):
+			_ally_damage_marks.erase(id)
+
+func _ally_support_need() -> Dictionary:
+	for ally_team in GameData.allied_teams(team):
+		if ally_team == team:
+			continue
+		var ally_ai: AICommander = game.ais.get(ally_team) as AICommander
+		if ally_ai == null:
+			continue
+		if ally_ai.base_threat and ally_ai.threat_pos != Vector3.ZERO and not _ally_support_candidates("base").is_empty():
+			var base_balance: Dictionary = _ally_support_balance(ally_team, ally_ai.threat_pos, ALLY_SUPPORT_BASE_RADIUS)
+			if bool(base_balance.get("ok", false)):
+				return {
+					"team": ally_team,
+					"mode": "base",
+					"target": ally_ai.threat_pos,
+					"main": bool(base_balance.get("main", false)),
+				}
+		var field: Dictionary = _ally_field_threat_position(ally_team)
+		if bool(field.get("ok", false)) and not _ally_support_candidates("field").is_empty():
+			var field_pos: Vector3 = field["pos"]
+			var field_balance: Dictionary = _ally_support_balance(ally_team, field_pos, ALLY_SUPPORT_FIELD_RADIUS)
+			if bool(field_balance.get("ok", false)):
+				return {
+					"team": ally_team,
+					"mode": "field",
+					"target": field_pos,
+					"main": bool(field_balance.get("main", false)),
+				}
+	return {}
+
+func _ally_field_threat_position(ally_team: int) -> Dictionary:
+	var sum: Vector3 = Vector3.ZERO
+	var count: int = 0
+	for u in game.get_team_units(ally_team):
+		if not _ally_damage_marks.has(u.get_instance_id()):
+			continue
+		sum += u.get_horizontal_position()
+		count += 1
+	if count == 0:
+		return {"ok": false, "pos": Vector3.ZERO}
+	return {"ok": true, "pos": sum / float(count)}
+
+func _ally_support_balance(ally_team: int, pos: Vector3, radius: float) -> Dictionary:
+	var ally_power: float = _local_combat_power(ally_team, pos, radius)
+	var enemy_power: float = 0.0
+	for et in enemy_teams:
+		enemy_power += _local_combat_power(et, pos, radius)
+	if enemy_power < ALLY_SUPPORT_MIN_ENEMY_POWER:
+		return {"ok": false}
+	if ally_power >= enemy_power * ALLY_SUPPORT_PARITY_RATIO:
+		return {"ok": false}
+	return {"ok": true, "main": ally_power < enemy_power * ALLY_SUPPORT_MAIN_RATIO}
+
+func _local_combat_power(team_id: int, pos: Vector3, radius: float) -> float:
+	var power: float = 0.0
+	for u in game.get_team_units(team_id):
+		var unit: Unit = u
+		if unit.alive and _dist_xz(unit.get_horizontal_position(), pos) <= radius:
+			power += _entry_power(unit.hp, unit.max_hp, unit.atk_damage, unit.atk_interval, unit.atk_range, unit.unit_type == "support")
+	for b in game.get_team_buildings(team_id):
+		var building: Building = b
+		if not building.alive or building.constructing:
+			continue
+		if building.building_kind != "hq" and building.building_kind != "tower":
+			continue
+		if _dist_xz(building.global_position, pos) > radius:
+			continue
+		power += _entry_power(building.hp, building.max_hp, building.atk_damage, building.atk_interval, building.atk_range, false)
+	return power
+
+func _ally_support_candidates(mode: String) -> Array[Unit]:
+	var result: Array[Unit] = []
+	var seen: Dictionary = {}
+	if mode == "field":
+		if squad_state != "attacking":
+			return result
+		for u in _squad_units():
+			if _is_active_scout(u) or seen.has(u.get_instance_id()):
+				continue
+			seen[u.get_instance_id()] = true
+			result.append(u)
+		return result
+	if mode != "base":
+		return result
+	if squad_state == "attacking":
+		for u in _squad_units():
+			if _is_active_scout(u) or seen.has(u.get_instance_id()):
+				continue
+			seen[u.get_instance_id()] = true
+			result.append(u)
+	for u in _reserve_units():
+		if seen.has(u.get_instance_id()):
+			continue
+		seen[u.get_instance_id()] = true
+		result.append(u)
+	return result
+
+func _apply_ally_support(need: Dictionary) -> void:
+	var team_id: int = int(need["team"])
+	var mode: String = String(need["mode"])
+	var target: Vector3 = need["target"]
+	var main: bool = bool(need["main"])
+	var candidates: Array[Unit] = _ally_support_candidates(mode)
+	if candidates.is_empty():
+		_clear_ally_support()
+		return
+	var same: bool = ally_support_team == team_id and ally_support_mode == mode
+	var existing: Array[int] = []
+	if same:
+		for id in ally_support_ids:
+			for unit in candidates:
+				if unit.get_instance_id() == id:
+					existing.append(id)
+					break
+	var desired: int = candidates.size() if main else maxi(1, candidates.size() / 2)
+	if same:
+		desired = maxi(desired, existing.size())
+	ally_support_team = team_id
+	ally_support_mode = mode
+	ally_support_target = target
+	ally_support_main = (ally_support_main or main) if same else main
+	ally_support_ids = _fill_ally_support_ids(candidates, desired, existing)
+
+func _fill_ally_support_ids(candidates: Array[Unit], desired: int, existing: Array[int]) -> Array[int]:
+	var result: Array[int] = []
+	for id in existing:
+		if result.size() >= desired:
+			break
+		for unit in candidates:
+			if unit.get_instance_id() == id:
+				result.append(id)
+				break
+	var pool: Array[Unit] = []
+	for unit in candidates:
+		if not result.has(unit.get_instance_id()):
+			pool.append(unit)
+	while result.size() < desired and not pool.is_empty():
+		var best_index: int = 0
+		var best_distance: float = INF
+		for i in pool.size():
+			var d: float = _dist_xz(pool[i].get_horizontal_position(), ally_support_target)
+			if d < best_distance:
+				best_distance = d
+				best_index = i
+		result.append(pool[best_index].get_instance_id())
+		pool.remove_at(best_index)
+	return result
+
+func _clear_ally_support() -> void:
+	ally_support_team = -1
+	ally_support_mode = ""
+	ally_support_target = Vector3.ZERO
+	ally_support_ids.clear()
+	ally_support_main = false
+	_ally_support_hold_until = -1.0
+
+# ---------------------------------------------------------------------------
 # Orders
 # ---------------------------------------------------------------------------
 
@@ -2640,11 +2948,15 @@ func _update_orders() -> void:
 	if current_goal.is_empty():
 		return
 	_update_squad()
+	_update_ally_support()
 	var mode: String = String(current_goal.get("mode", "gather"))
 	var pos: Vector3 = current_goal["pos"]
 	var squad_set: Dictionary = {}
 	for unit in _squad_units():
 		squad_set[unit.get_instance_id()] = true
+	var support_set: Dictionary = {}
+	for id in ally_support_ids:
+		support_set[id] = true
 	for u in game.get_team_units(team):
 		var unit: Unit = u
 		if not unit.alive or unit.is_creep:
@@ -2655,7 +2967,11 @@ func _update_orders() -> void:
 		var role: String = ""
 		var target: Vector3 = Vector3.ZERO
 		var order_kind: String = "move"
-		if squad_state == "attacking" and squad_set.has(id):
+		if support_set.has(id):
+			role = "ally_support"
+			target = ally_support_target
+			order_kind = "attack_move"
+		elif squad_state == "attacking" and squad_set.has(id):
 			role = "attack"
 			target = _regroup_point if _regroup_until >= 0.0 else squad_target
 			order_kind = "attack_move"

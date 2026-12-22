@@ -1,6 +1,18 @@
 # 测试与平衡结果
 
-> 更新日期：2026-12-22。所有测试使用 Godot `4.8.stable` headless 运行，场景可视化关闭时不影响模拟逻辑。下方旧轮次记录保留为历史数据，当前结果以本轮 地图随机化 / 环境装饰 / 人口与建造范围轮为准。
+> 更新日期：2026-12-22。所有测试使用 Godot `4.8.stable` headless 运行，场景可视化关闭时不影响模拟逻辑。下方旧轮次记录保留为历史数据，当前结果以本轮 工人目标 / 基地出口 / 小地图信标 / 队友支援 / 扩张与侦察轮为准。
+
+## 工人目标 / 基地出口 / 小地图信标 / 队友支援 / 扩张与侦察轮（2026-12-22）
+
+- **工人可被攻击**：`Game.find_nearest_enemy` 不再跳过工人，敌方战斗单位与防御塔可正常锁定并攻击矿脉工人；工人自身仍不主动索敌、不计入战斗单位与战力。`test_economy_workers` 旧断言按新规则更新（原有 101 项扩充至 105 项）。
+- **基地出口不可堵**：`MapData` 为四座基地的坡道出口预留 3 格宽、向坡道/基地外延伸的不可建造走廊；AI 兵营和其他建筑无法占用该走廊，地面主力可正常出门。`test_team_fixes` 覆盖四座基地。
+- **小地图信标形状**：8 种指令在小地图上使用与指令光标对应的不同形状（攻击/全员/防守/集结/撤退/侦察/扩张/产能），不再统一画成圆点；`test_team_fixes` 检查 8 种形状名称互不相同，`test_ui` 检查光标形状与指令一一对应。
+- **自动侦察冷却**：AI 自动侦察成功发起一次后进入 60 秒冷却；冷却期间人工侦察仍可正常下令，自动侦察完成的斥候返回集结点而不再连续送兵。`test_command_rules` 已更新为验证冷却，`test_team_fixes` 覆盖再次允许的时间点。
+- **扩张规则**：自动扩张与玩家扩张 ping 共用同一套检查：实际归属方（友军/敌军）仍在该资源点 24 米内有存活总部时拒绝；该总部被摧毁后允许接管。高扩张 AI（扩张意愿 ≥70）首次扩张只需 3 座兵营、兵力门槛比常规值−2，后续需 4 座兵营且兵力门槛+8；己方还有总部在建，或已有 2 座总部但可用兵力低于门槛时，自动和手动扩张都会被拒绝。`test_team_fixes` 覆盖首次/后续门槛、连续扩张保护与已占矿点规则。
+- **队友支援**：队友基地遇袭时从己方进攻编队与预备/防守部队中按局部战力差抽调（小劣势/均势最多一半，重大劣势派主力）；队友编队部队掉血时只从己方进攻编队抽调；己方基地受威胁、编队撤退/全局撤退中或已接受撤退时不外派；敌方 AI 之间同样支援。`test_ally_support` 19 项全部通过。
+- **回归结果**：24 个测试脚本全部通过。首轮全量回归中仅 `test_economy_workers` 与 `test_command_rules` 各有一个旧规则断言（“工人不可被索敌”“自动侦察完成后立即续派”）失败；这两项均已按新需求更新并复测通过（`economy_workers end failures=0 total=105`、`command rules end failures=0`），其余 22 个测试首轮即通过。`test_formation`（`t=21.6`）、`test_pings`、`test_ui`、`test_economy`（2.25，7200 秒）、`test_map_variants`、`test_map_features` 等均无 `FAIL`/`SCRIPT ERROR`；Godot 证书存储提示仍为环境噪音。
+- **性能诊断（仅分析，未实施优化）**：子 agent `perf80` 在只读副本中测得 80v80（172 单位）固定步长无头模拟约 70–78 毫秒/步、AI 开启约 105 毫秒/步，窗口 1600×900 下约 6.34 fps；160v160（332 单位）约 261–280 毫秒/步、AI 开启约 327 毫秒/步，窗口下约 1.93 fps。头号原因是单位碰撞 O(n²)（160v160 时 182 毫秒/步），其后是目标搜索（15–58 毫秒/步）、AI 知识扫描（10.6 毫秒/步）与支援扫描（3–17 毫秒/步）；渲染（每单位约 14 个 MeshInstance，约 3900 draw call）是次要开销。建议优先级：空间哈希碰撞（P0）→支援扫描失败冷却（P0）→目标搜索空间索引（P0）→AI 知识/寻路缓存与单位 MultiMesh/阴影距离（P1）。完整数据、代码位置与预计收益见 [`performance-analysis.md`](performance-analysis.md)（原始报告 `.tools/perf80/REPORT.md`）。
+- **已知限制**：本轮未实施任何性能优化；2v2 主模式的无操作多种子胜率回归仍未完成；自动语音在本自动化环境中无法实际监听。
 
 ## 地图随机化 / 环境装饰 / 人口与建造范围轮（2026-12-22）
 
@@ -30,6 +42,8 @@
 | 地图生成与寻路 | `--headless --path . --script tests/test_map.gd` | 通过：8 个种子下 56×56 地图的地形、高台/坡道、资源点、特殊点、基地布局与基地间 A* 可达性检查均通过 |
 | 三张地图随机化规则 | `--headless --path . --script tests/test_map_variants.gd` | 通过：3 张地图 × 6 个种子均满足基地在单坡道高台、双方基地间无直线通路、4–6 个中立资源簇（2–4 条矿脉）、2 个特殊点、可通行地板装饰与每局随机细节；`failures=0` |
 | 地图选择与建造范围 UI | `--headless --path . --script tests/test_map_features.gd` | 通过：人口上限 100、建造范围 26 米、3 个地图按钮与说明、选中地图在开局生效、防守/产能指令显示总部建造范围圈、产能 ping 的 30 秒优先窗口；`failures=0` |
+| 队友支援 | `--headless --path . --script tests/test_ally_support.gd` | 通过：基地/野战候选、均势派半数、重大劣势派主力、己方受威胁时不外派、队友掉血只从进攻编队抽调、敌方 AI 之间也支援；19 项检查 `failures=0` |
+| 本轮修复回归 | `--headless --path . --script tests/test_team_fixes.gd` | 通过：工人可被敌方单位/塔索敌且不自行索敌、四座基地坡道出口 3 格宽走廊均不可建造、8 种小地图信标形状互不相同、自动侦察 60 秒冷却、首次/后续扩张兵力门槛与两矿连下保护、已占矿点拒绝与总部被毁后可接管；33 项检查 `failures=0` |
 | 寻路与模拟性能 | `--headless --path . --script tests/test_perf.gd` | 最近一次全量回归：200 次 A* 寻路平均 0.78 ms/次；22 单位模拟 2.84 ms/步；AI 基础模拟 0.50 ms/步（最近可通行格缓存与共享流场生效；数值受测试机负载影响） |
 | 战略 ping 接口 | `--headless --path . --script tests/test_pings.gd` | 通过：8 种指令的接受/拒绝、覆盖、取消、生产完成、侦察完成、扩张判定、宽松进攻判定与全员进攻均通过；17 项 PASS，`t=120.2`，`failures=0` |
 | 编队与波次规则 | `--headless --path . --script tests/test_formation.gd` | 通过：预备队编队、兵力合并、增援、全员进攻、临时集结点、撤退全到达；防守只在基地内补塔且不调动、不取消任何部队，基地外防守被拒绝；40 项 PASS，`t=21.6`，`failures=0` |
@@ -46,8 +60,8 @@
 | 多 AI 垂直切片 | `--headless --path . --script tests/test_multi_ai.gd` | 通过：4 个 AI 指挥官、team 3 青岚城邦、team 4 紫星城邦、联盟共享视野、四基地、无脚本波次、按 AI 定向的 ping 路由、选择器默认值与高亮上移、90 秒四 AI 各自造兵；全部检查 `failures=0` |
 | AI 性格参数 | `--headless --path . --script tests/test_personality.gd` | 通过：默认性格、阈值换算、应急资源、敌方不可编辑、语音片段资产、敌意标记隐藏；52 项检查 `failures=0` |
 | AI 语音 | `--headless --path . --script tests/test_voice.gd` | 通过：团队语音片段目录、胜利/重创台词、敌方不播报等；37 项检查 `failures=0` |
-| 矿脉工人经济 | `--headless --path . --script tests/test_economy_workers.gd` | 通过：5 条初始矿脉、2–4 条分矿、基础收入 2.25/秒、工人 +25%、一矿一人、AI 训练派驻等；101 项检查 `failures=0` |
-| 自动指令规则 | `--headless --path . --script tests/test_command_rules.gd` | 通过：自动 ping 3 秒预览/取消、侦察队等待与最多两队、侦察续派、全员取消进攻、仅友方单位碰撞等；`failures=0` |
+| 矿脉工人经济 | `--headless --path . --script tests/test_economy_workers.gd` | 通过：5 条初始矿脉、2–4 条分矿、基础收入 2.25/秒、工人 +25%、一矿一人、AI 训练派驻、工人可被敌方索敌且自身不主动索敌等；105 项检查 `failures=0` |
+| 自动指令规则 | `--headless --path . --script tests/test_command_rules.gd` | 通过：自动 ping 3 秒预览/取消、侦察队等待与最多两队、自动侦察 60 秒冷却内不续派、全员取消进攻、仅友方单位碰撞等；`failures=0` |
 | AI 对局回归 | `--headless --path . --script tests/test_ai.gd -- <步数> <种子>` | 用于单 AI 兼容模式长局回归；结果见下节 |
 
 说明：Godot 在部分 Windows 环境会打印 `Failed to read the root certificate store`，这是引擎读取系统证书存储的提示，不影响本项目运行。脚本退出码可能因此非 0，判断游戏结果以日志中的 `GAME OVER` / `end` 行和 `failures=0` / `PASS` 为准。

@@ -1078,6 +1078,29 @@ func _register_no_build() -> void:
 				var c := Vector2i(x, y)
 				if in_bounds(c) and (c - center).length_squared() <= 9:
 					no_build[idx(c)] = 1
+	_protect_base_exits()
+
+func _protect_base_exits() -> void:
+	# Every base has a single ramp. Reserve a 3-wide corridor from the plateau
+	# interior through the ramp/exit and a few cells outside, so a 2x2 production
+	# building can never wall in the starting force.
+	var exits: Array[Vector2i] = [ally_ramp_cell, enemy_ramp_cell, ally_b_ramp_cell, enemy_b_ramp_cell]
+	var exit_cells: Array[Vector2i] = [ally_exit_cell, enemy_exit_cell, ally_b_exit_cell, enemy_b_exit_cell]
+	for i in range(exits.size()):
+		var ramp: Vector2i = exits[i]
+		var exit_cell: Vector2i = exit_cells[i]
+		if not in_bounds(ramp) or not in_bounds(exit_cell):
+			continue
+		var dir: Vector2i = exit_cell - ramp
+		if dir == Vector2i.ZERO:
+			continue
+		var lateral := Vector2i(-dir.y, dir.x)
+		for step in range(-4, 5):
+			var center: Vector2i = ramp + dir * step
+			for side in range(-1, 2):
+				var c: Vector2i = center + lateral * side
+				if in_bounds(c):
+					no_build[idx(c)] = 1
 
 func _ensure_connectivity() -> void:
 	var root := S_ALLY

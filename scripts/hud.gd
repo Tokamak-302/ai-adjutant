@@ -832,7 +832,8 @@ func _build_start_overlay() -> void:
 	column.add_theme_constant_override("separation", 12)
 	panel.add_child(column)
 
-	var overline: Label = _label("2.5D RTS  ·  2 盟友 vs 2 敌方 AI 指挥官", 13, C_ACCENT)
+	var version_text: String = str(ProjectSettings.get_setting("application/config/version", "v0.1"))
+	var overline: Label = _label("%s  ·  2.5D RTS  ·  2 盟友 vs 2 敌方 AI 指挥官" % version_text, 13, C_ACCENT)
 	column.add_child(overline)
 	var title: Label = _label("AI 副官", 58, C_GOLD)
 	column.add_child(title)

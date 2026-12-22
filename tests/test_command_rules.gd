@@ -17,6 +17,7 @@ func _run() -> void:
 	_test_auto_scout_continue()
 	_test_manual_scout_queue()
 	_test_friendly_only_collision()
+	_test_air_collision_rules()
 	print("command rules end failures=%d" % _failures)
 	quit(1 if _failures > 0 else 0)
 
@@ -174,6 +175,20 @@ func _test_friendly_only_collision() -> void:
 	var non_allied_b: Unit = _game.spawn_unit(1, "melee", enemy_pos)
 	_game._resolve_unit_overlaps()
 	_check("non-allied units are not pushed", _dist_xz(non_allied_a.global_position, non_allied_b.global_position) < 0.05, "dist=%.2f" % _dist_xz(non_allied_a.global_position, non_allied_b.global_position))
+
+func _test_air_collision_rules() -> void:
+	_new_game(46)
+	var map: MapData = _game.map_data
+	var arena: Vector3 = _walkable_near(map, _ai._staging_origin() + Vector3(18.0, 0.0, 0.0))
+	var ground: Unit = _game.spawn_unit(0, "melee", arena)
+	var air: Unit = _game.spawn_unit(0, "air", arena)
+	_game._resolve_unit_overlaps()
+	_check("air units do not collide with friendly ground units", _dist_xz(ground.global_position, air.global_position) < 0.05, "dist=%.2f" % _dist_xz(ground.global_position, air.global_position))
+	var air_pos: Vector3 = _walkable_near(map, arena + Vector3(8.0, 0.0, 8.0))
+	var air_a: Unit = _game.spawn_unit(0, "air", air_pos)
+	var air_b: Unit = _game.spawn_unit(3, "air", air_pos)
+	_game._resolve_unit_overlaps()
+	_check("friendly air units still spread apart", _dist_xz(air_a.global_position, air_b.global_position) > 0.2, "dist=%.2f" % _dist_xz(air_a.global_position, air_b.global_position))
 
 func _spawn_units_around(center: Vector3, count: int, unit_type: String) -> Array[Unit]:
 	var result: Array[Unit] = []

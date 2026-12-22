@@ -32,6 +32,14 @@ const SCOUT_AVOID_DETECTION_BONUS := 3.0
 const AUTO_PING_DELAY := 3.0
 const AUTO_PING_COOLDOWN := 15.0
 const AUTO_SCOUT_INTERVAL := 60.0
+## Harass waves: all flying or all scout units raid enemy buildings and fall
+## back to the rally point once more than one third of the force is lost.
+const HARASS_THREAT_MEMORY_TIME := 20.0
+const HARASS_AVOID_DELAY := 0.4
+const HARASS_AVOID_REPLAN_INTERVAL := 1.8
+const HARASS_MEMORY_DETECT_RADIUS := 26.0
+const HARASS_ATTACK_MARGIN := 2.0
+const HARASS_RETREAT_ARRIVE_RADIUS := 8.0
 # Ally support: only step in when the teammate is at parity or behind in the
 # fight; assist with at most half the available force for a small deficit and
 # with the main force when the teammate is heavily outmatched.
@@ -46,7 +54,6 @@ const ALLY_SUPPORT_DAMAGE_WINDOW := 3.5
 ## capacity ahead of every other non-emergency build.
 const PRODUCTION_PRIORITY_TIME := 30.0
 const EXPAND_CLUSTER_RADIUS := 32.0
-const MAX_HQ_TARGET := 3
 const TOWER_TARGET := 2
 const MAX_BARRACKS := 10
 const ATTACK_RATIO := 1.2
@@ -163,6 +170,9 @@ var enemy_recon_time: float = -999.0
 var _scout_retry_at: float = 0.0
 var _auto_ping_cancel_until: Dictionary = {}
 var _auto_scout_ready_at: float = 0.0
+
+# --- Harass -----------------------------------------------------------------
+var harass_task: Dictionary = {}
 
 # --- Ally support ----------------------------------------------------------
 var ally_support_team: int = -1
@@ -283,15 +293,12 @@ func _expansion_vacuum_reason() -> String:
 		return "兵力不足，暂缓连续扩张"
 	return ""
 
-func _max_hq_target() -> int:
-	return 2 if float(personality.get("expansion", 60.0)) < 35.0 else 3
-
 func _unit_ratio(unit_type: String) -> float:
 	var ratios: Dictionary = personality.get("unit_ratios", GameData.UNIT_RATIO)
 	return maxf(0.0, float(ratios.get(unit_type, GameData.UNIT_RATIO.get(unit_type, 0.0))))
 
 func _emergency_reserve() -> float:
-	if base_threat or not _accepted_ping("defend").is_empty() or squad_state == "retreating":
+	if base_threat or not _accepted_ping("defend").is_empty() or not _accepted_ping("all_defend").is_empty() or squad_state == "retreating":
 		return 0.0
 	return maxf(0.0, float(personality.get("emergency_reserve", 0.0)))
 
@@ -302,8 +309,8 @@ func get_personality_title() -> String:
 	return String(personality.get("title", ""))
 
 func get_personality_summary() -> String:
-	return "进攻阈值 ×%.2f · 撤退阈值 ×%.2f · 最少出击 %d · 强推线 %d · 扩张线 %d · 最多总部 %d" % [
-		_attack_ratio(), _retreat_ratio(), _attack_min(), _doom_push_army(), _expand_min(), _max_hq_target()
+	return "进攻阈值 ×%.2f · 撤退阈值 ×%.2f · 最少出击 %d · 强推线 %d · 扩张线 %d" % [
+		_attack_ratio(), _retreat_ratio(), _attack_min(), _doom_push_army(), _expand_min()
 	]
 
 func set_personality_value(key: String, value: float) -> void:
@@ -347,6 +354,7 @@ func tick(dt: float) -> void:
 		_knowledge_timer = 0.0
 		_update_knowledge()
 		_update_scout()
+		_update_harass()
 		_update_pings()
 	if _strategy_timer >= STRATEGY_INTERVAL:
 		_strategy_timer = 0.0
@@ -933,7 +941,7 @@ func _strategy_build() -> void:
 	# A fresh production ping temporarily puts more capacity ahead of every
 	# other non-emergency project, including extra barracks beyond the usual
 	# planned-army targets.
-	if not prod.is_empty() or sim_time < production_priority_until:
+	if sim_time < production_priority_until:
 		var capacity_type: String = _missing_desired_barracks_type()
 		if capacity_type != "":
 			var cap_cost: float = game.building_cost("barracks")
@@ -949,7 +957,9 @@ func _strategy_build() -> void:
 	# Explicit "防守" ping: only add a defense tower near the marked point.
 	# It never changes troop orders, formation state or attack plans.
 	var defend_ping: Dictionary = _accepted_ping("defend")
-	if not defend_ping.is_empty():
+	if defend_ping.is_empty():
+		defend_ping = _accepted_ping("all_defend")
+	if not defend_ping.is_empty() and not bool(defend_ping.get("tower_built", false)):
 		var tower_cost: float = game.building_cost("tower")
 		reserve_for_build = tower_cost
 		if spendable >= tower_cost:
@@ -1042,7 +1052,7 @@ func _strategy_build() -> void:
 					build_note = "攒钱升级总部"
 					return
 
-	if planned_army >= _expansion_army_need() and _own_barracks_total() >= _expansion_barracks_need() and game.get_team_hqs(team).size() < _max_hq_target() and _expansion_vacuum_reason() == "":
+	if planned_army >= _expansion_army_need() and _own_barracks_total() >= _expansion_barracks_need() and _expansion_vacuum_reason() == "":
 		var ci: int = _pick_expansion_cluster()
 		if ci >= 0:
 			var hq_cost: float = game.building_cost("hq")
@@ -1138,6 +1148,20 @@ func _find_expansion_site(ci: int) -> Vector2i:
 		site = game.find_build_site(team, "hq", center, 5, 6.0, 0.0, true, Game.BUILDING_GAP_CELLS)
 	return site
 
+func _expansion_absorbable_node_count(ci: int) -> int:
+	if ci < 0 or ci >= map_data.clusters.size():
+		return 0
+	var site: Vector2i = _find_expansion_site(ci)
+	if site.x < 0:
+		return 0
+	var hq_pos: Vector3 = map_data.footprint_center("hq", site)
+	var count: int = 0
+	for n in game.cluster_nodes.get(ci, []):
+		var node: ResourceNode = n
+		if node != null and node.alive and _dist_xz(hq_pos, node.global_position) <= GameData.HQ_ABSORB_RADIUS:
+			count += 1
+	return count
+
 func _pick_expansion_cluster() -> int:
 	var own_base: Vector3 = game.get_primary_hq_position(team)
 	var best_ci: int = -1
@@ -1151,11 +1175,12 @@ func _pick_expansion_cluster() -> int:
 		if _own_hq_near(center, 24.0):
 			continue
 		var owner: int = _cluster_actual_owner(index)
-		if owner == team:
-			continue
 		if owner >= 0 and _team_has_hq_near(owner, center, 24.0):
 			# An ally/enemy base still stands here; only an abandoned cluster is
-			# safe to take over.
+			# safe to take over. A stale team label without a nearby HQ does not
+			# block reclaiming the cluster.
+			continue
+		if _expansion_absorbable_node_count(index) < 2:
 			continue
 		var distance: float = _dist_xz(own_base, center)
 		if distance < best_distance:
@@ -1214,6 +1239,11 @@ func _place_barracks(unit_type: String, site: Vector2i, ping_id: int) -> Buildin
 		ping["building_id"] = built.get_instance_id()
 		ping["site_x"] = site.x
 		ping["site_y"] = site.y
+		if String(ping.get("type", "")) == "production":
+			# The order is fulfilled the moment the new barracks is placed. Ending
+			# the order here (and not on construction completion) stops the
+			# production-priority window so the AI returns to training units.
+			_finish_ping(ping, "completed", "产能已补充")
 	return built
 
 func _place_tower(site: Vector2i) -> Building:
@@ -1259,6 +1289,9 @@ func _default_rally_point() -> Vector3:
 
 func _default_rally() -> void:
 	rally_point = _default_rally_point()
+
+func get_rally_position() -> Vector3:
+	return rally_point if rally_point != Vector3.ZERO else _default_rally_point()
 
 func _update_rally() -> void:
 	var desired: Vector3 = rally_point
@@ -1316,7 +1349,71 @@ func _scout_task_unit(task: Dictionary) -> Unit:
 func _is_active_scout(unit: Unit) -> bool:
 	if unit == null:
 		return false
-	return not _scout_task_by_unit(unit.get_instance_id()).is_empty()
+	if not _scout_task_by_unit(unit.get_instance_id()).is_empty():
+		return true
+	return _is_harass_unit(unit)
+
+func _harass_units(kind: String) -> Array[Unit]:
+	var result: Array[Unit] = []
+	for u in _field_units():
+		var unit: Unit = u
+		if unit.is_worker():
+			continue
+		if kind == "air":
+			if unit.flying or String(unit.unit_type) == "air":
+				result.append(unit)
+		elif kind == "scout":
+			if String(unit.unit_type) == "scout":
+				result.append(unit)
+	return result
+
+func _is_harass_unit(unit: Unit) -> bool:
+	if unit == null or harass_task.is_empty():
+		return false
+	for id_value in harass_task.get("unit_ids", []):
+		if int(id_value) == unit.get_instance_id():
+			return true
+	return false
+
+func _clear_harass_task() -> void:
+	if harass_task.is_empty():
+		return
+	for id_value in harass_task.get("unit_ids", []):
+		var id: int = int(id_value)
+		var unit: Unit = instance_from_id(id) as Unit
+		_unit_orders.erase(id)
+		if unit != null and unit.alive:
+			unit.order_hold_at(unit.get_horizontal_position())
+	harass_task = {}
+	_orders_dirty = true
+
+func _cancel_harass(reason: String) -> void:
+	if harass_task.is_empty():
+		return
+	var ping_id: int = int(harass_task.get("ping_id", 0))
+	_clear_harass_task()
+	if pings_by_id.has(ping_id):
+		var ping: Dictionary = pings_by_id[ping_id]
+		if String(ping.get("status", "")) in ["pending", "accepted"]:
+			_finish_ping(ping, "canceled", reason)
+
+func _cancel_scout_activity(reason: String) -> void:
+	for ping_id in active_scout_pings.duplicate():
+		if not pings_by_id.has(int(ping_id)):
+			continue
+		var ping: Dictionary = pings_by_id[int(ping_id)]
+		if String(ping.get("status", "")) in ["pending", "accepted"]:
+			_finish_ping(ping, "canceled", reason)
+	_release_scout()
+
+func _harass_retreat_destination() -> Vector3:
+	var dest: Vector3 = rally_point
+	var rally_ping: Dictionary = _accepted_ping("rally")
+	if not rally_ping.is_empty():
+		dest = rally_ping["pos"]
+	if dest == Vector3.ZERO:
+		dest = _default_rally_point()
+	return _nearest_walkable_position(dest)
 
 func _human_scout_pings() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
@@ -1432,6 +1529,262 @@ func _update_scout() -> void:
 		var target: Dictionary = _choose_scout_target()
 		if not target.is_empty() and _pick_scout_unit(target["pos"]) != null:
 			_issue_auto_ping("scout", target["pos"])
+
+func _on_harass_ping_accepted(ping: Dictionary) -> void:
+	var kind: String = String(ping.get("harass_kind", ""))
+	if kind == "":
+		kind = "air"
+	var units: Array[Unit] = _harass_units(kind)
+	if units.is_empty():
+		_finish_ping(ping, "canceled", "没有可派出的侦察单位")
+		return
+	if not harass_task.is_empty():
+		var old_id: int = int(harass_task.get("ping_id", 0))
+		_clear_harass_task()
+		if pings_by_id.has(old_id) and String(pings_by_id[old_id].get("status", "")) in ["pending", "accepted"]:
+			_finish_ping(pings_by_id[old_id], "canceled", "被新的骚扰指令替换")
+	var ids: Array[int] = []
+	var states: Dictionary = {}
+	for unit in units:
+		var id: int = unit.get_instance_id()
+		ids.append(id)
+		states[id] = {"threat_since": -1.0, "avoiding": false, "next_avoid_plan": 0.0}
+		for i in range(scout_tasks.size() - 1, -1, -1):
+			if int(scout_tasks[i].get("unit_id", 0)) == id:
+				scout_tasks.remove_at(i)
+		squad_ids.erase(id)
+		ally_support_ids.erase(id)
+		_unit_orders.erase(id)
+	harass_task = {
+		"ping_id": int(ping["id"]),
+		"kind": kind,
+		"unit_ids": ids,
+		"peak": units.size(),
+		"state": "approach",
+		"target_pos": ping["pos"],
+		"building_id": 0,
+		"dwell": 0.0,
+		"states": states,
+	}
+	# If the whole attacking/retreating squad was pulled out for harassment,
+	# end that squad so the remaining orders do not keep chasing an empty group.
+	if (squad_state == "attacking" or squad_state == "retreating") and _squad_units().is_empty():
+		for type in ["attack", "all_in"]:
+			var squad_ping: Dictionary = _accepted_ping(type)
+			if not squad_ping.is_empty():
+				_finish_ping(squad_ping, "canceled", "部队被派去骚扰")
+		if squad_state == "retreating":
+			var retreat_ping: Dictionary = _accepted_ping("retreat")
+			if not retreat_ping.is_empty():
+				_finish_ping(retreat_ping, "canceled", "部队被派去骚扰")
+		_end_squad()
+	_orders_dirty = true
+
+func _update_harass() -> void:
+	if harass_task.is_empty() or game_over:
+		return
+	var ping_id: int = int(harass_task.get("ping_id", 0))
+	if not pings_by_id.has(ping_id) or String(pings_by_id[ping_id].get("status", "")) != "accepted":
+		_clear_harass_task()
+		return
+	var alive: Array[Unit] = []
+	var alive_ids: Array[int] = []
+	var states: Dictionary = harass_task.get("states", {})
+	for id_value in harass_task.get("unit_ids", []):
+		var id: int = int(id_value)
+		var unit: Unit = instance_from_id(id) as Unit
+		if unit != null and unit.alive:
+			alive.append(unit)
+			alive_ids.append(id)
+		else:
+			states.erase(id)
+	harass_task["unit_ids"] = alive_ids
+	if alive.is_empty():
+		_finish_ping(pings_by_id[ping_id], "canceled", "骚扰小队全灭")
+		_clear_harass_task()
+		return
+	var peak: int = maxi(int(harass_task.get("peak", alive.size())), alive.size())
+	harass_task["peak"] = peak
+	var state: String = String(harass_task.get("state", "approach"))
+	# Strictly more than one third of the dispatched force lost.
+	if state == "approach" and alive.size() * 3 < peak * 2:
+		state = "retreat"
+		harass_task["state"] = state
+		_announce("骚扰小队损失超过三分之一，立即撤往集结点！", "warning", "speech")
+	if state == "retreat":
+		var dest: Vector3 = _harass_retreat_destination()
+		var all_home: bool = true
+		for unit in alive:
+			if _dist_xz(unit.get_horizontal_position(), dest) > HARASS_RETREAT_ARRIVE_RADIUS:
+				all_home = false
+				break
+		if all_home:
+			_finish_ping(pings_by_id[ping_id], "completed", "骚扰小队已撤到集结点")
+			_clear_harass_task()
+			_announce("骚扰小队已撤回集结点。", "neutral", "speech")
+			return
+		for unit in alive:
+			var retreat_state: Dictionary = _harass_unit_state(harass_task, unit.get_instance_id())
+			_update_harass_avoidance(unit, retreat_state, dest, 0)
+		return
+	var building_id: int = int(harass_task.get("building_id", 0))
+	var target_building: Building = null
+	if building_id != 0:
+		target_building = instance_from_id(building_id) as Building
+		if target_building == null or not target_building.alive or not _is_enemy_team(target_building.team):
+			target_building = null
+			harass_task["building_id"] = 0
+	if target_building == null:
+		target_building = _harass_target_building(harass_task["target_pos"])
+		if target_building != null:
+			harass_task["building_id"] = target_building.get_instance_id()
+	var focus: Vector3 = target_building.get_horizontal_position() if target_building != null else harass_task["target_pos"]
+	if target_building == null:
+		var all_near: bool = true
+		for unit in alive:
+			if _dist_xz(unit.get_horizontal_position(), harass_task["target_pos"]) > 6.0:
+				all_near = false
+				break
+		if all_near:
+			harass_task["dwell"] = float(harass_task.get("dwell", 0.0)) + KNOWLEDGE_INTERVAL
+			if float(harass_task["dwell"]) >= 2.0:
+				_finish_ping(pings_by_id[ping_id], "completed", "未发现敌方建筑，骚扰结束")
+				_clear_harass_task()
+				return
+		else:
+			harass_task["dwell"] = 0.0
+	for unit in alive:
+		var unit_state: Dictionary = _harass_unit_state(harass_task, unit.get_instance_id())
+		if target_building != null:
+			var building_pos: Vector3 = target_building.get_horizontal_position()
+			var reach: float = unit.atk_range + target_building.radius + HARASS_ATTACK_MARGIN
+			if _dist_xz(unit.get_horizontal_position(), building_pos) <= reach:
+				unit_state["avoiding"] = false
+				unit_state["threat_since"] = -1.0
+				if unit.order_mode != "attack_target" or unit.order_target != target_building:
+					unit.order_attack_target(target_building)
+			else:
+				_update_harass_avoidance(unit, unit_state, building_pos, target_building.get_instance_id())
+		else:
+			_update_harass_avoidance(unit, unit_state, focus, 0)
+
+func _harass_unit_state(task: Dictionary, unit_id: int) -> Dictionary:
+	var states: Dictionary = task.get("states", {})
+	if not states.has(unit_id):
+		states[unit_id] = {"threat_since": -1.0, "avoiding": false, "next_avoid_plan": 0.0}
+		task["states"] = states
+	return states[unit_id]
+
+func _harass_target_building(origin: Vector3) -> Building:
+	var best: Building = null
+	var best_distance: float = INF
+	var fallback: Building = null
+	var fallback_distance: float = INF
+	for key in memory.keys():
+		var entry: Dictionary = memory[key]
+		if String(entry.get("kind", "")) != "building":
+			continue
+		if not _is_enemy_team(int(entry.get("team", -1))):
+			continue
+		var key_text: String = String(entry.get("key", ""))
+		if not key_text.begins_with("b"):
+			continue
+		var building: Building = instance_from_id(int(key_text.substr(1))) as Building
+		if building == null or not building.alive or not _is_enemy_team(building.team):
+			continue
+		var distance: float = _dist_xz(building.global_position, origin)
+		if building.building_kind != "tower" or building.constructing:
+			if distance < best_distance:
+				best_distance = distance
+				best = building
+		elif distance + 12.0 < fallback_distance:
+			fallback_distance = distance + 12.0
+			fallback = building
+	if best != null:
+		return best
+	return fallback
+
+func _harass_threats(unit: Unit, target_pos: Vector3, ignore_building_id: int) -> Array[Dictionary]:
+	var threats: Array[Dictionary] = []
+	var origin: Vector3 = unit.get_horizontal_position()
+	var detect_radius: float = float(unit.vision) + GameData.UNIT_VISION_BONUS + 6.0
+	for entry in game.units:
+		var enemy: Unit = entry as Unit
+		if enemy == null or not enemy.alive or not _is_enemy_team(enemy.team):
+			continue
+		if enemy.is_worker() or String(enemy.unit_type) == "scout":
+			continue
+		var enemy_pos: Vector3 = enemy.get_horizontal_position()
+		if _dist_xz(origin, enemy_pos) > detect_radius + enemy.radius:
+			continue
+		if _dist_to_segment_xz(enemy_pos, origin, target_pos) > 7.0 + enemy.radius:
+			continue
+		threats.append({"pos": enemy_pos, "danger": 8.0 + enemy.radius})
+	for entry in game.buildings:
+		var building: Building = entry as Building
+		if building == null or not building.alive or not _is_enemy_team(building.team):
+			continue
+		if building.get_instance_id() == ignore_building_id:
+			continue
+		if building.building_kind != "tower" or building.constructing:
+			continue
+		var tower_pos: Vector3 = building.get_horizontal_position()
+		if _dist_xz(origin, tower_pos) > detect_radius + building.radius:
+			continue
+		if _dist_to_segment_xz(tower_pos, origin, target_pos) > 7.0 + building.radius:
+			continue
+		threats.append({"pos": tower_pos, "danger": float(building.atk_range) + 2.0})
+	# Remembered enemies keep the raid steering clear even after they leave sight.
+	for key in memory.keys():
+		var mem: Dictionary = memory[key]
+		if not _is_enemy_team(int(mem.get("team", -1))):
+			continue
+		if sim_time - float(mem.get("last_seen", -999.0)) > HARASS_THREAT_MEMORY_TIME:
+			continue
+		var mem_pos: Vector3 = mem["pos"]
+		var mem_radius: float = float(mem.get("radius", 0.5))
+		if _dist_to_segment_xz(mem_pos, origin, target_pos) > 8.0 + mem_radius:
+			continue
+		if bool(mem.get("is_building", false)):
+			var mem_key: String = String(mem.get("key", ""))
+			if mem_key.begins_with("b") and int(mem_key.substr(1)) == ignore_building_id:
+				continue
+			if String(mem.get("type", "")) != "tower":
+				continue
+			threats.append({"pos": mem_pos, "danger": float(GameData.TOWER.get("range", 9.0)) + 2.0})
+		else:
+			if String(mem.get("type", "")) == "scout":
+				continue
+			threats.append({"pos": mem_pos, "danger": 8.0 + mem_radius})
+	return threats
+
+func _update_harass_avoidance(unit: Unit, state: Dictionary, target_pos: Vector3, ignore_building_id: int) -> void:
+	var threats: Array[Dictionary] = _harass_threats(unit, target_pos, ignore_building_id)
+	var threat_since: float = float(state.get("threat_since", -1.0))
+	var avoiding: bool = bool(state.get("avoiding", false))
+	var need_move: bool = unit.order_mode != "scout" or unit.order_dest.distance_to(target_pos) > 3.0
+	if threats.is_empty():
+		state["threat_since"] = -1.0
+		state["avoiding"] = false
+		if avoiding or need_move:
+			unit.order_move_to(target_pos, "scout", true)
+		return
+	if threat_since < 0.0:
+		threat_since = sim_time
+		state["threat_since"] = threat_since
+	if sim_time - threat_since < HARASS_AVOID_DELAY:
+		if not avoiding and need_move:
+			unit.order_move_to(target_pos, "scout", true)
+		return
+	var next_plan_at: float = float(state.get("next_avoid_plan", 0.0))
+	if avoiding and sim_time < next_plan_at and not unit.order_path.is_empty():
+		return
+	if _order_scout_detour(unit, target_pos, threats):
+		state["avoiding"] = true
+		state["next_avoid_plan"] = sim_time + HARASS_AVOID_REPLAN_INTERVAL
+	else:
+		state["avoiding"] = false
+		unit.order_move_to(target_pos, "scout", true)
 
 func _update_scout_avoidance(unit: Unit, task: Dictionary, target_pos: Vector3) -> void:
 	var threats: Array[Dictionary] = _scout_threats(unit, target_pos)
@@ -1669,7 +2022,7 @@ func _choose_scout_target_from(origin: Vector3, max_distance: float, allow_recon
 func receive_ping(type: String, pos: Vector3, automatic: bool = false) -> Dictionary:
 	if game_over:
 		return {"ok": false, "reason": "战斗已经结束"}
-	if not GameData.PING_ORDER.has(type):
+	if not GameData.PINGS.has(type):
 		return {"ok": false, "reason": "未知指令"}
 	var is_preview: bool = automatic and _is_auto_preview_type(type)
 	if is_preview and not _auto_ping_allowed(type):
@@ -1698,6 +2051,8 @@ func receive_ping(type: String, pos: Vector3, automatic: bool = false) -> Dictio
 		"cluster_index": -1,
 		"building_id": 0,
 		"scout_complete": false,
+		"harass_kind": "",
+		"tower_built": false,
 		"auto": automatic,
 	}
 	if type == "production":
@@ -1725,11 +2080,11 @@ func cancel_ping(id: int) -> void:
 	var canceled_type: String = String(ping["type"])
 	_finish_ping(ping, "canceled", "已取消")
 	game.add_log("指令已取消：%s" % GameData.ping_label(canceled_type))
-	# If the player cancels an attack and the remaining army is not strong enough
-	# to press on, the commander preserves it with an automatic retreat.
+	# Canceling an attack order is the player's retreat command: fall back to the
+	# current rally point (or the default rally point when none is set).
 	if was_active and canceled_type in ["attack", "all_in"]:
 		if _accepted_ping("attack").is_empty() and _accepted_ping("all_in").is_empty():
-			_auto_retreat_if_understrength()
+			_retreat_to_rally()
 
 func _force_sufficient_for_attack() -> bool:
 	var units: Array[Unit] = _field_units()
@@ -1739,17 +2094,22 @@ func _force_sufficient_for_attack() -> bool:
 		return army_power >= maxf(enemy_power_estimate, 1.0) * _attack_ratio()
 	return units.size() >= _doom_push_army()
 
-func _auto_retreat_if_understrength() -> void:
+func _retreat_to_rally() -> void:
 	if game_over:
 		return
 	if not _accepted_ping("retreat").is_empty() or squad_state == "retreating":
 		return
-	if _force_sufficient_for_attack():
-		return
+	var dest: Vector3 = rally_point
+	var rally_ping: Dictionary = _accepted_ping("rally")
+	if not rally_ping.is_empty():
+		dest = rally_ping["pos"]
+	if dest == Vector3.ZERO:
+		dest = _default_rally_point()
+	dest = _nearest_walkable_position(dest)
 	var units: Array[Unit] = _field_units()
 	if units.is_empty():
 		return
-	var result: Dictionary = receive_ping("retreat", _retreat_point(units), true)
+	var result: Dictionary = receive_ping("retreat", dest, true)
 	if not bool(result.get("ok", false)):
 		return
 	var ping: Dictionary = pings_by_id.get(int(result.get("id", 0)), {})
@@ -1928,6 +2288,10 @@ func _decide_ping(ping: Dictionary) -> void:
 		_on_attack_ping_accepted(ping)
 	elif type == "retreat":
 		_on_retreat_ping_accepted(ping)
+	elif type == "all_defend":
+		_on_all_defend_ping_accepted(ping)
+	elif type == "harass":
+		_on_harass_ping_accepted(ping)
 	if is_auto_preview and String(ping.get("status", "")) != "accepted":
 		return
 	if not is_auto_preview:
@@ -1963,7 +2327,7 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 			if _dist_xz(center, pos) > EXPAND_CLUSTER_RADIUS:
 				return {"ok": false, "reason": "离资源点太远，总部吸不到资源"}
 			var owner_value: int = _cluster_actual_owner(ci)
-			if owner_value == team or _own_hq_near(center, 24.0):
+			if _own_hq_near(center, 24.0):
 				return {"ok": false, "reason": "那里已经是我们的地盘了"}
 			if owner_value >= 0 and _team_has_hq_near(owner_value, center, 24.0):
 				if GameData.teams_allied(owner_value, team):
@@ -1971,8 +2335,6 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 				return {"ok": false, "reason": "那里还在敌方控制下，先打下来再说"}
 			if _find_expansion_site(ci).x < 0:
 				return {"ok": false, "reason": "那里没有能放下总部的空地"}
-			if game.get_team_hqs(team).size() >= _max_hq_target():
-				return {"ok": false, "reason": "总部已经够多了"}
 			var vacuum: String = _expansion_vacuum_reason()
 			if vacuum != "":
 				return {"ok": false, "reason": vacuum}
@@ -1987,6 +2349,43 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 					return {"ok": false, "reason": "附近已有防御塔，命令被取消"}
 				return {"ok": false, "reason": "这里不在总部建造范围内，没法补防御塔"}
 			return {"ok": true, "site_x": tower_site.x, "site_y": tower_site.y}
+		"all_defend":
+			if not _can_reach(pos):
+				return {"ok": false, "reason": "太远了，部队到不了那里"}
+			var all_units: Array[Unit] = []
+			for u in _field_units():
+				var guard: Unit = u
+				if not guard.is_worker() and not _is_active_scout(guard):
+					all_units.append(guard)
+			if all_units.is_empty():
+				return {"ok": false, "reason": "还没有可以调动的部队"}
+			var all_half_range: float = _tower_spacing_radius()
+			var all_site: Vector2i = Vector2i(-1, -1)
+			var all_tower_done: bool = true
+			if not _has_tower_near(pos, all_half_range):
+				all_site = _find_tower_site(pos, all_half_range)
+				if all_site.x < 0 and not _own_hq_near(pos, GameData.BASE_BUILD_RADIUS):
+					return {"ok": false, "reason": "这里不在总部建造范围内，没法补防御塔"}
+				all_tower_done = all_site.x < 0
+				if not all_tower_done:
+					return {"ok": true, "site_x": all_site.x, "site_y": all_site.y, "tower_built": false}
+			return {"ok": true, "tower_built": all_tower_done}
+		"harass":
+			if not _can_reach(pos):
+				return {"ok": false, "reason": "太远了，部队到不了那里"}
+			var air_units: Array[Unit] = _harass_units("air")
+			var scout_units: Array[Unit] = _harass_units("scout")
+			if air_units.is_empty() and scout_units.is_empty():
+				return {"ok": false, "reason": "还没有可派出的飞行或侦察单位"}
+			var kinds: Array[String] = []
+			if not air_units.is_empty():
+				kinds.append("air")
+			if not scout_units.is_empty():
+				kinds.append("scout")
+			var kind: String = String(ping.get("harass_kind", ""))
+			if kind == "" or not kinds.has(kind):
+				kind = kinds[_speech_rng.randi_range(0, kinds.size() - 1)]
+			return {"ok": true, "harass_kind": kind}
 		"attack", "all_in":
 			# Automatic attack previews are only valid when the staging army can
 			# actually launch the push. Human attack orders stay permissive.
@@ -2133,6 +2532,10 @@ func _ping_complete(ping: Dictionary) -> bool:
 		"defend":
 			# A defend ping completes as soon as its requested tower has been placed.
 			return bool(ping.get("tower_built", false))
+		"all_defend", "harass":
+			# all_defend stays active until canceled/replaced; harass manages its
+			# own retreat and completion from _update_harass().
+			return false
 		"rally":
 			# Rally is a persistent strategic directive; it stays active until the
 			# player cancels it or replaces it with another rally ping.
@@ -2158,6 +2561,12 @@ func _finish_ping(ping: Dictionary, status: String, reason: String) -> void:
 		was_active = active_pings.has(type) and int(active_pings[type]) == int(ping["id"])
 		if was_active:
 			active_pings.erase(type)
+	if type == "production" and was_active:
+		# A finished/canceled production order must not keep the extra-capacity
+		# priority window alive; otherwise the AI keeps building barracks forever.
+		production_priority_until = 0.0
+	if type == "harass" and not harass_task.is_empty() and int(harass_task.get("ping_id", 0)) == int(ping["id"]):
+		_clear_harass_task()
 	_remove_ping_marker(ping)
 	if not was_active:
 		return
@@ -2187,6 +2596,7 @@ func _choose_goal() -> void:
 	var own_base: Vector3 = game.get_primary_hq_position(team)
 	var rally_ping: Dictionary = _accepted_ping("rally")
 	var retreat_ping: Dictionary = _accepted_ping("retreat")
+	var all_defend_ping: Dictionary = _accepted_ping("all_defend")
 	var attack_ping: Dictionary = _accepted_manual_ping("attack")
 	var all_in_ping: Dictionary = _accepted_manual_ping("all_in")
 	var manual_attack: Dictionary = attack_ping if not attack_ping.is_empty() else all_in_ping
@@ -2194,6 +2604,8 @@ func _choose_goal() -> void:
 
 	if not retreat_ping.is_empty():
 		goal = _make_goal("retreat", retreat_ping["pos"], "ping", "按指令撤退", int(retreat_ping["id"]))
+	elif not all_defend_ping.is_empty():
+		goal = _make_goal("all_defend", all_defend_ping["pos"], "ping", "全员前往防御", int(all_defend_ping["id"]))
 	elif base_threat:
 		if squad_state == "attacking" and not squad_units.is_empty():
 			# A committed squad — automatic or player-ordered — keeps pushing.
@@ -2381,7 +2793,11 @@ func _announce_goal(goal: Dictionary, old_mode: String) -> void:
 		"split_defend":
 			_announce("基地遇袭，主力继续进攻，其余部队回防！", "warning", "speech")
 		"retreat":
-			_announce("敌众我寡，全军撤退到集结点重整！", "warning", "speech")
+			var retreat_ping: Dictionary = _accepted_ping("retreat")
+			if not retreat_ping.is_empty() and bool(retreat_ping.get("auto", false)):
+				_announce("进攻已取消，全军撤往集结点！", "warning", "speech")
+			else:
+				_announce("敌众我寡，全军撤退到集结点重整！", "warning", "speech")
 		"capture_special":
 			_announce("发现可占领的特殊点，部队前往夺取。", "neutral", "speech")
 		"gather":
@@ -2394,15 +2810,19 @@ func _announce_accept(ping: Dictionary) -> void:
 			_announce("收到，进攻编队开始进攻这里！", "confident", "speech")
 		"defend":
 			_announce("收到，在这里补一座防御塔，不调动部队。", "confident", "speech")
+		"all_defend":
+			_announce("收到，全员前往这里防御，并补一座防御塔！", "warning", "speech")
 		"rally":
 			_announce("收到，集结点已设在这里并持续保留，直到你取消；新兵会优先前往集结点。", "neutral", "speech")
 		"retreat":
 			if bool(ping.get("auto", false)):
-				_announce("进攻已取消，兵力不足以继续推进，我下令全军撤退！", "warning", "speech")
+				_announce("进攻已取消，全军撤往集结点！", "warning", "speech")
 			else:
 				_announce("收到，保存兵力，全军撤退！", "warning", "speech")
 		"scout":
 			_announce("收到，派斥候去侦察。", "neutral", "speech")
+		"harass":
+			_announce("收到，派出骚扰小队绕后攻击敌方建筑！", "confident", "speech")
 		"expand":
 			_announce("收到，准备往这里扩张。", "neutral", "speech")
 		"production":
@@ -2480,6 +2900,9 @@ func _on_attack_ping_accepted(ping: Dictionary) -> void:
 		squad_ping_id = int(ping["id"])
 		_regroup_until = -1.0
 		return
+	var all_defend_ping: Dictionary = _accepted_ping("all_defend")
+	if not all_defend_ping.is_empty():
+		_finish_ping(all_defend_ping, "canceled", "转入进攻")
 	# "All in" supersedes any normal attack order. Cancel the old attack beacon
 	# (but keep the squad: all-in is about to absorb every available soldier).
 	if type == "all_in":
@@ -2531,23 +2954,37 @@ func _on_attack_ping_accepted(ping: Dictionary) -> void:
 		if _is_friendly_commander():
 			game.spawn_ping_marker(int(other["id"]), pos, GameData.PING_ACCEPTED_COLOR, true, other_type)
 
+func _on_all_defend_ping_accepted(_ping: Dictionary) -> void:
+	for type in ["attack", "all_in", "retreat"]:
+		var old: Dictionary = _accepted_ping(type)
+		if not old.is_empty():
+			_finish_ping(old, "canceled", "转入全员防御")
+	_cancel_scout_activity("转入全员防御")
+	_cancel_harass("转入全员防御")
+	if squad_state != "idle" or not squad_ids.is_empty():
+		_end_squad()
+	_clear_ally_support()
+	_orders_dirty = true
+
 func _on_retreat_ping_accepted(ping: Dictionary) -> void:
+	var all_defend_ping: Dictionary = _accepted_ping("all_defend")
+	if not all_defend_ping.is_empty():
+		_finish_ping(all_defend_ping, "canceled", "转入撤退")
+	_cancel_scout_activity("转入撤退")
+	_cancel_harass("转入撤退")
+	_clear_ally_support()
 	var group: Array[Unit] = []
 	if squad_state == "attacking" or squad_state == "retreating":
 		group = _squad_units()
 	if group.is_empty():
-		if not scout_tasks.is_empty() or not active_scout_pings.is_empty():
-			for task in scout_tasks.duplicate():
-				_unit_orders.erase(int(task.get("unit_id", 0)))
-			scout_tasks.clear()
-			for scout_ping_id in active_scout_pings.duplicate():
-				if pings_by_id.has(int(scout_ping_id)):
-					_finish_ping(pings_by_id[int(scout_ping_id)], "canceled", "转入撤退")
-		group = _field_units()
+		for u in _field_units():
+			var unit: Unit = u
+			if not unit.is_worker():
+				group.append(unit)
 	squad_ids.clear()
 	for unit in group:
 		squad_ids.append(unit.get_instance_id())
-	squad_state = "retreating"
+	squad_state = "retreating" if not group.is_empty() else "idle"
 	squad_manual = true
 	squad_all_in = false
 	_squad_departed = false
@@ -2716,7 +3153,12 @@ func _retreat_group() -> Array[Unit]:
 		var existing: Array[Unit] = _squad_units()
 		if not existing.is_empty():
 			return existing
-	return _field_units()
+	var result: Array[Unit] = []
+	for u in _field_units():
+		var unit: Unit = u
+		if not unit.is_worker():
+			result.append(unit)
+	return result
 
 # ---------------------------------------------------------------------------
 # Ally support
@@ -2963,6 +3405,8 @@ func _update_orders() -> void:
 			continue
 		if _is_active_scout(unit):
 			continue
+		if mode == "all_defend" and unit.is_worker():
+			continue
 		var id: int = unit.get_instance_id()
 		var role: String = ""
 		var target: Vector3 = Vector3.ZERO
@@ -2980,7 +3424,7 @@ func _update_orders() -> void:
 			target = _squad_retreat_point
 			order_kind = "retreat"
 		else:
-			if mode == "defend" or mode == "split_defend":
+			if mode == "defend" or mode == "split_defend" or mode == "all_defend":
 				role = "defend"
 				target = pos
 				order_kind = "attack_move"

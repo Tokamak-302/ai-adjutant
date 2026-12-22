@@ -56,8 +56,8 @@ func _run() -> void:
 	for i in range(30):
 		game.step_sim(Game.FIXED_DT)
 	var ping: Dictionary = ai.pings_by_id.get(ping_id, {})
-	_check("production ping accepted", String(ping.get("status", "")) == "accepted", str(ping))
-	_check("production priority window is active", ai.production_priority_until > game.sim_time, "until=%.1f now=%.1f" % [ai.production_priority_until, game.sim_time])
+	_check("production ping completed once barracks started", String(ping.get("status", "")) == "completed", str(ping))
+	_check("production priority window closes on completion", ai.production_priority_until <= game.sim_time, "until=%.1f now=%.1f" % [ai.production_priority_until, game.sim_time])
 	game.queue_free()
 	await process_frame
 	print("map features end failures=%d" % failures)

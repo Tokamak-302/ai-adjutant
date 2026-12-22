@@ -97,7 +97,7 @@ func _run() -> void:
 	for ping_type in GameData.PING_ORDER:
 		var shape: String = String(GameData.PINGS[ping_type].get("shape", ""))
 		shapes[shape] = true
-	_check("all eight ping types define shapes", shapes.size() == 8 and not shapes.has(""), "shapes=%s" % str(shapes.keys()))
+	_check("all strategic ping types define distinct shapes", shapes.size() == GameData.PING_ORDER.size() and not shapes.has(""), "shapes=%s" % str(shapes.keys()))
 	var mm: Minimap = Minimap.new()
 	_check("minimap has a ping-shape renderer", mm.has_method("_draw_ping_shape_inner"))
 	mm.free()
@@ -156,6 +156,32 @@ func _run() -> void:
 		b.take_damage(1.0e9)
 	ally_verdict = ai0._validate_ping({"type": "expand", "pos": ally_base_pos, "auto": false})
 	_check("cluster can be expanded after ally HQ is destroyed", bool(ally_verdict.get("ok", false)), str(ally_verdict))
+	# The economy pass must clear stale cluster ownership once no active HQ
+	# absorbs the vein, otherwise a destroyed expansion leaves an “owned” scar.
+	game._update_economy(0.0)
+	var stale_owners_released: bool = true
+	for ci in [enemy_start_cluster, ally_start_cluster]:
+		for node in game.cluster_nodes.get(ci, []):
+			var resource: ResourceNode = node
+			if resource != null and resource.team != -1:
+				stale_owners_released = false
+	_check("destroyed HQ clusters release their mineral ownership", stale_owners_released)
+
+	# 8. The expansion picker ignores clusters where a new HQ could absorb fewer
+	#    than two mineral nodes.
+	for k in range(3):
+		var pick_before: int = ai0._pick_expansion_cluster()
+		if pick_before < 0:
+			break
+		var pick_nodes: Array = game.cluster_nodes.get(pick_before, [])
+		if pick_nodes.size() < 2:
+			break
+		for i in range(1, pick_nodes.size()):
+			var node: ResourceNode = pick_nodes[i]
+			node.alive = false
+		var pick_after: int = ai0._pick_expansion_cluster()
+		_check("expansion picker skips a cluster with fewer than two absorbable nodes", pick_after != pick_before, "picked=%d after=%d" % [pick_before, pick_after])
+		break
 
 	# 7. Back-to-back expansions: while a new HQ is still building the next one
 	#    is blocked; once it completes, low army is blocked and a sufficient

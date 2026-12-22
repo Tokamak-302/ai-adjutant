@@ -128,6 +128,11 @@ func _draw_shape_inner(pos: Vector2, shape: String, color: Color, width: float) 
 			draw_arc(pos, 4.5, 0.0, TAU, 20, color, width, true)
 		"diamond":
 			draw_polyline(PackedVector2Array([pos + Vector2(0.0, -13.0), pos + Vector2(12.0, 0.0), pos + Vector2(0.0, 13.0), pos + Vector2(-12.0, 0.0), pos + Vector2(0.0, -13.0)]), color, width, true)
+		"bolt":
+			draw_polyline(PackedVector2Array([
+				pos + Vector2(5.2, -13.0), pos + Vector2(-9.2, -2.0),
+				pos + Vector2(1.6, -2.0), pos + Vector2(-4.8, 13.0),
+			]), color, width, true)
 		"gear":
 			draw_arc(pos, 9.0, 0.0, TAU, 28, color, width, true)
 			draw_arc(pos, 3.8, 0.0, TAU, 16, color, width, true)

@@ -45,6 +45,8 @@ func take_damage(amount: float, source: Node = null) -> void:
 	if amount <= 0.0:
 		return
 	hp -= amount
+	if game != null and game.has_method("on_entity_damaged"):
+		game.on_entity_damaged(self, source)
 	if hp <= 0.0:
 		hp = 0.0
 		alive = false

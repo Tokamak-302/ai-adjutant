@@ -1,4 +1,4 @@
-﻿extends SceneTree
+extends SceneTree
 ## Tests for AI personality parameterization, per-AI voice wiring and hidden enemy intent markers.
 ## Usage: Godot --headless --path . --script tests/test_personality.gd
 
@@ -40,7 +40,6 @@ func _run() -> void:
 	_check(_approx(ai0._retreat_ratio(), 0.8), "default retreat ratio is 0.8")
 	_check(_approx(float(ai0.personality["expansion"]), 60.0), "team 0 starts at expansion 60")
 	_check(ai0._expand_min() == 16, "default expansion threshold is 16")
-	_check(ai0._max_hq_target() == 3, "default HQ target is 3")
 	_check(ai0._unit_ratio("air") == 2.0 and ai0._unit_ratio("melee") == 3.0, "team 0 uses the baseline unit ratios")
 	_check(_approx(float(ai0.personality["emergency_reserve"]), 0.0), "team 0 starts with no emergency reserve")
 	_check(ai0.get_personality() == ai0.personality, "get_personality exposes the live dictionary")
@@ -62,11 +61,11 @@ func _run() -> void:
 	_check(_approx(ai0._attack_ratio(), 1.5), "zero aggression raises attack ratio to 1.5")
 	_check(ai0._attack_min() == 12 and ai0._doom_push_army() == 28, "zero aggression needs a larger army")
 
-	# Expansion edits change expansion timing and HQ cap.
+	# Expansion edits change expansion timing.
 	ai0.set_personality_value("expansion", 0.0)
-	_check(ai0._expand_min() == 28 and ai0._max_hq_target() == 2, "low expansion shies away from extra HQs")
+	_check(ai0._expand_min() == 28, "low expansion delays expansion")
 	ai0.set_personality_value("expansion", 100.0)
-	_check(ai0._expand_min() == 8 and ai0._max_hq_target() == 3, "high expansion expands early and allows 3 HQs")
+	_check(ai0._expand_min() == 8, "high expansion expands early")
 
 	# Unit ratio edits drive the production cycle.
 	ai0.set_unit_ratio("air", 0.0)

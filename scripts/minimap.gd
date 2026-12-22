@@ -317,6 +317,11 @@ func _draw_ping_shape_inner(pos: Vector2, shape: String, color: Color, width: fl
 				pos + Vector2(0.0, 6.6), pos + Vector2(-5.8, 0.0), pos + Vector2(0.0, -6.6),
 			])
 			draw_polyline(diamond, color, width, true)
+		"bolt":
+			draw_polyline(PackedVector2Array([
+				pos + Vector2(2.6, -6.6), pos + Vector2(-4.6, -1.0),
+				pos + Vector2(0.8, -1.0), pos + Vector2(-2.4, 6.6),
+			]), color, width, true)
 		"gear":
 			draw_arc(pos, 4.2, 0.0, TAU, 20, color, width, true)
 			draw_arc(pos, 1.8, 0.0, TAU, 12, color, width, true)

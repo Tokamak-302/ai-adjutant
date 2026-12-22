@@ -1,5 +1,5 @@
 extends SceneTree
-## Headless acceptance test for the eight strategic ping types.
+## Headless acceptance test for the strategic ping types.
 ## Usage: Godot --headless --path . --script tests/test_pings.gd
 
 var _failures: int = 0

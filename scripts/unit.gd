@@ -539,21 +539,10 @@ func _face_point(world_point: Vector3) -> void:
 
 func _move_toward(goal: Vector3, dt: float, chasing: bool) -> void:
 	var goal_xz := Vector3(goal.x, 0.0, goal.z)
-	if flying:
-		var pos := get_horizontal_position()
-		var to := goal_xz - pos
-		var dist := to.length()
-		if dist > 0.05:
-			var step_len := minf(speed * dt, dist)
-			var new_pos := pos + to / dist * step_len
-			global_position.x = new_pos.x
-			global_position.z = new_pos.z
-			_face_point(goal_xz)
-		return
-
 	# Special orders can attach an explicit detour (for example, a scout routing
-	# around an enemy it spotted). Follow those waypoints before falling back to
-	# the shared flow field.
+	# around an enemy it spotted, or an air harass wave curving around the main
+	# enemy army). Follow those waypoints for both ground and flying units before
+	# falling back to straight-line / flow-field movement.
 	if not chasing and not order_path.is_empty():
 		var pos_detour: Vector3 = get_horizontal_position()
 		while order_path_index < order_path.size():
@@ -574,6 +563,19 @@ func _move_toward(goal: Vector3, dt: float, chasing: bool) -> void:
 			order_path.clear()
 			order_path_index = 0
 		return
+
+	if flying:
+		var pos := get_horizontal_position()
+		var to := goal_xz - pos
+		var dist := to.length()
+		if dist > 0.05:
+			var step_len := minf(speed * dt, dist)
+			var new_pos := pos + to / dist * step_len
+			global_position.x = new_pos.x
+			global_position.z = new_pos.z
+			_face_point(goal_xz)
+		return
+
 
 	# Ground orders share a flow field with every other unit heading to the same
 	# cell. This keeps a group on one corridor instead of letting each unit

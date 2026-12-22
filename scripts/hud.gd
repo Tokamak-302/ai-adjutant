@@ -36,11 +36,13 @@ const PING_DESCRIPTIONS := {
 	"attack": "让当前可派出的部队组成进攻编队，攻向这里；后续新兵仍优先前往集结点。",
 	"all_in": "让进攻编队全员压上；没有集结指令时，后续生产的部队也加入这次进攻。",
 	"defend": "让 AI 在这里补一座防御塔；不会调动部队，也不会改变进攻或撤退计划。",
-	"rally": "把集结点设在这里并长期保留，直到你取消；新兵优先前往这里，已出发的进攻编队不受影响。",
+	"all_defend": "在这里补一座防御塔，并把所有部队调来防守；会取消当前的进攻、集结、侦察和骚扰行动。",
+	"rally": "把集结点设在这里并长期保留，直到你取消；新兵优先前往这里，已出发的进攻编队不受影响。右键取消进攻指令时，撤退也会回到这里。",
 	"retreat": "让当前进攻编队按波次撤到指定位置，全员到达才算完成。",
 	"scout": "派狼骑斥候去这里侦察。",
+	"harass": "随机派出所有飞行单位或所有侦察单位，绕开敌方主力、优先攻击敌方建筑；损失超过三分之一时自动撤往集结点。",
 	"expand": "点击中立资源点附近，让 AI 新建一座总部。",
-	"production": "点击己方基地附近，让 AI 补建一座缺编兵营。",
+	"production": "点击己方基地附近，让 AI 补建一座缺编兵营；兵营开工后该指令自动结束。",
 }
 
 var game: Game = null
@@ -394,9 +396,9 @@ func _build_toolbar() -> void:
 	panel.anchor_top = 1.0
 	panel.anchor_right = 0.5
 	panel.anchor_bottom = 1.0
-	panel.offset_left = -410.0
-	panel.offset_top = -138.0
-	panel.offset_right = 410.0
+	panel.offset_left = -330.0
+	panel.offset_top = -166.0
+	panel.offset_right = 330.0
 	panel.offset_bottom = -16.0
 	_apply_panel(panel, C_PANEL_DEEP, C_BORDER, 10, 10, 8)
 	ui_root.add_child(panel)
@@ -411,24 +413,32 @@ func _build_toolbar() -> void:
 
 	var row: HBoxContainer = HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 5)
+	row.add_theme_constant_override("separation", 14)
 	column.add_child(row)
-	for i in range(GameData.PING_ORDER.size()):
-		var ping_type: String = GameData.PING_ORDER[i]
-		var ping_def: Dictionary = GameData.PINGS[ping_type]
-		var ping_color: Color = Color(ping_def["color"])
-		var button: Button = _button("%d  %s" % [i + 1, String(ping_def["short"])], Vector2(92.0, 44.0), 14)
-		button.toggle_mode = true
-		button.tooltip_text = "%s\n%s\n快捷键：%d" % [String(ping_def["name"]), String(PING_DESCRIPTIONS.get(ping_type, "")), i + 1]
-		button.add_theme_color_override("font_color", ping_color.lightened(0.18))
-		button.add_theme_color_override("font_hover_color", Color.WHITE)
-		button.add_theme_color_override("font_pressed_color", Color.WHITE)
-		button.add_theme_stylebox_override("normal", _flat(Color(0.09, 0.12, 0.16, 0.97), ping_color.darkened(0.35), 7, 1, 9, 5))
-		button.add_theme_stylebox_override("hover", _flat(ping_color.darkened(0.62), ping_color, 7, 1, 9, 5))
-		button.add_theme_stylebox_override("pressed", _flat(ping_color.darkened(0.42), ping_color, 7, 2, 9, 5))
-		button.toggled.connect(_on_ping_button_toggled.bind(ping_type))
-		ping_buttons[ping_type] = button
-		row.add_child(button)
+	for group in GameData.PING_GROUPS:
+		var group_box: VBoxContainer = VBoxContainer.new()
+		group_box.add_theme_constant_override("separation", 4)
+		row.add_child(group_box)
+		var group_label: Label = _label(String(group.get("label", "")), 11, C_DIM, true)
+		group_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		group_box.add_child(group_label)
+		for type_value in group.get("types", []):
+			var ping_type: String = String(type_value)
+			var ping_def: Dictionary = GameData.PINGS[ping_type]
+			var ping_color: Color = Color(ping_def["color"])
+			var hotkey: String = GameData.ping_hotkey_label(ping_type)
+			var button: Button = _button("%s  %s" % [hotkey, String(ping_def["short"])], Vector2(104.0, 38.0), 13)
+			button.toggle_mode = true
+			button.tooltip_text = "%s\n%s\n快捷键：%s" % [String(ping_def["name"]), String(PING_DESCRIPTIONS.get(ping_type, "")), hotkey]
+			button.add_theme_color_override("font_color", ping_color.lightened(0.18))
+			button.add_theme_color_override("font_hover_color", Color.WHITE)
+			button.add_theme_color_override("font_pressed_color", Color.WHITE)
+			button.add_theme_stylebox_override("normal", _flat(Color(0.09, 0.12, 0.16, 0.97), ping_color.darkened(0.35), 7, 1, 9, 4))
+			button.add_theme_stylebox_override("hover", _flat(ping_color.darkened(0.62), ping_color, 7, 1, 9, 4))
+			button.add_theme_stylebox_override("pressed", _flat(ping_color.darkened(0.42), ping_color, 7, 2, 9, 4))
+			button.toggled.connect(_on_ping_button_toggled.bind(ping_type))
+			ping_buttons[ping_type] = button
+			group_box.add_child(button)
 
 # ---------------------------------------------------------------------------
 # Command target selector (above the ping toolbar)
@@ -442,9 +452,9 @@ func _build_command_target_panel() -> void:
 	target_panel.anchor_right = 0.5
 	target_panel.anchor_bottom = 1.0
 	target_panel.offset_left = -410.0
-	target_panel.offset_top = -226.0
+	target_panel.offset_top = -246.0
 	target_panel.offset_right = 410.0
-	target_panel.offset_bottom = -146.0
+	target_panel.offset_bottom = -166.0
 	_apply_panel(target_panel, C_PANEL, C_BORDER, 10, 10, 6)
 	ui_root.add_child(target_panel)
 
@@ -518,6 +528,17 @@ func _on_command_target_pressed(team_id: int) -> void:
 
 func get_command_target_team() -> int:
 	return command_target_team
+
+func cycle_command_target(direction: int = 1) -> void:
+	var options: Array[int] = _command_target_options()
+	if options.is_empty():
+		return
+	var index: int = options.find(command_target_team)
+	if index < 0:
+		index = 0
+	_on_command_target_pressed(options[posmod(index + direction, options.size())])
+	var target_name: String = "所有AI" if command_target_team == -1 else GameData.team_name(command_target_team)
+	show_notice("指挥对象：%s" % target_name, C_ACCENT, 1.5)
 
 func _active_ai() -> AICommander:
 	if game == null:
@@ -744,9 +765,9 @@ func _build_help_overlay() -> void:
 	body.add_theme_font_size_override("normal_font_size", 14)
 	body.add_theme_font_size_override("bold_font_size", 14)
 	body.add_theme_color_override("default_color", C_TEXT)
-	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1–8[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。指令面板上方可切换指挥对象（所有AI / 单个盟友）；小地图可左键/中键拖动平移、右键跳转镜头。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消　[color=#ff7fa8]撤退[/color] 编队撤到指定位置　[color=#94f285]侦察[/color] 派斥候去这里\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻和撤退按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。撤退要求编队全员到达撤退点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围；选中防守或产能指令时会显示己方总部的建造范围，产能指令还会让 AI 在 30 秒内优先补兵营。
-[color=#62ccff]经济与自动指令[/color] AI 自动训练农民派驻矿脉（每条 1 人、吸收 +25%，主基地 5 条矿脉）。自动侦察/进攻/扩张会先显示 Ping，3 秒后执行；取消该 Ping 即取消行动。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]地图[/color] 开始菜单三选一（Concord LE / Celestial Bastion / Big Game Hunter）：56×56，基地与出生高地固定，矿脉、障碍、中立生物和特殊点每局随机；人口上限 100。\n[color=#62ccff]WASD / 方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地
-[color=#62ccff]小地图[/color] 左键或按住中键拖动平移镜头，右键跳转镜头（不会取消已选指令）\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位、建筑、资源点和特殊中立点查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]F1[/color] 开发者面板　右上角可切换 1 / 1.5 / 2 倍速\n[color=#ffd27a]性格[/color] 右上角「性格」按钮可实时调整盟友 AI 的进攻意愿、扩张意愿、应急资源和出兵配比（敌方不可调整）\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方（含盟友）全部总部被毁。\n2 名 AI 盟友协同作战，对抗 2 名敌方 AI 指挥官。[/color]"
+	body.text = "[color=#9fb3c8]你没有自己的部队，也不能直接微操。你是战略指挥官：AI 副官自己运营经济、造兵、侦察、攻防、回防和换家。[/color]\n\n[color=#f2cc70][font_size=17]下达指令[/font_size][/color]\n[color=#62ccff]1 / Q / 2 / W / 3 / E / 4 / R / F[/color] 选择指令，然后[color=#62ccff]左键点击地图[/color]落点；[color=#62ccff]右键[/color]取消；也能点击左下角小地图落点。指令面板上方或按 Tab / Shift+Tab 可切换指挥对象（所有AI / 单个盟友）；小地图可左键/中键拖动平移、右键跳转镜头。\n[color=#ffd27a]进攻[/color] 当前可用部队编成进攻编队　[color=#ff9a6a]全员[/color] 编队压上并持续增援　[color=#7fd6ff]防守[/color] 补防御塔，不调动部队　[color=#34a0e8]全防[/color] 补防御塔并调动所有部队回防\n[color=#c78cff]扩张[/color] 点资源点附近新建总部　[color=#f29ec7]产能[/color] 补建缺少的兵营，兵营开工后自动结束　[color=#94f285]侦察[/color] 派斥候去这里　[color=#ff7fa8]骚扰[/color] 随机派全部飞行或侦察单位绕后拆建筑，损失超三分之一自动撤往集结点\n[color=#ffe36a]集结[/color] 长期集结新兵，直到右键取消；右键取消进攻指令时，部队自动撤退到集结点\n\n[color=#f2cc70][font_size=17]编队与规则[/font_size][/color]\n进攻按[color=#62ccff]编队波次[/color]执行：进攻会调用当前可派出的部队，后续新兵优先前往集结点，数量达到 4 个后会增援进攻。取消进攻指令后，部队会撤往当前集结点。进攻途中如果队形分散，AI 会自动设置临时集结点。\n[color=#62ccff]集结指令会一直保留[/color]，直到你右键取消；新兵优先前往集结点，已经出发的进攻编队不受影响；但如果基地正在遭到攻击，部队会优先回防。\n[color=#62ccff]射程与范围[/color] 选中远程单位会显示攻击范围虚线，选中总部会显示资源汲取范围，选中扩张指令时鼠标处会显示新总部的预期汲取范围；选中防守、全防或产能指令时会显示己方总部的建造范围。
+[color=#62ccff]经济与自动指令[/color] AI 自动训练农民派驻矿脉（每条 1 人、吸收 +25%，主基地 5 条矿脉）。自动侦察/进攻/扩张会先显示 Ping，3 秒后执行；取消该 Ping 即取消行动。\n[color=#f2cc70]AI 不一定会听[/color]\n它会评估可行性与战况，在右侧「玩家指令」里给出接受或拒绝的理由。进攻指令只在没有可用部队或无法抵达时拒绝；防守指令只在目标不在总部建造范围内、附近已有防御塔或没有合适建造位置时拒绝。AI 也会自主决定：主动进攻、依托防御塔防守、回防基地、主力换家、残血撤退、占领特殊点。\n\n[color=#f2cc70][font_size=17]镜头与其他[/font_size][/color]\n[color=#62ccff]地图[/color] 开始菜单三选一（Concord LE / Celestial Bastion / Big Game Hunter）：56×56，基地与出生高地固定，矿脉、障碍、中立生物和特殊点每局随机；人口上限 100。\n[color=#62ccff]方向键 / 鼠标贴屏幕边缘[/color] 平移镜头　[color=#62ccff]滚轮[/color] 缩放　[color=#62ccff]H[/color] 回到己方基地　[color=#62ccff]C[/color] 跳到集结点　[color=#62ccff]Z[/color] 跳到最近遇袭的盟友基地
+[color=#62ccff]小地图[/color] 左键或按住中键拖动平移镜头，右键跳转镜头（不会取消已选指令）\n[color=#62ccff]左键点选 / 拖框[/color] 选择任意阵营的单位、建筑、资源点和特殊中立点查看信息（只读，不影响 AI）　[color=#62ccff]Shift[/color] 加选\n[color=#62ccff]空格[/color] 暂停　[color=#62ccff]Tab / Shift+Tab[/color] 切换指挥对象　[color=#62ccff]X[/color] 取消最近一条已接受指令　[color=#62ccff]左右方括号键[/color] 调节游戏速度　[color=#62ccff]V[/color] 开关 AI 语音　[color=#62ccff]F1[/color] 开发者面板　右上角也可切换 1 / 1.5 / 2 倍速\n[color=#ffd27a]性格[/color] 右上角「性格」按钮可实时调整盟友 AI 的进攻意愿、扩张意愿、应急资源和出兵配比（敌方不可调整）\n\n[color=#9fb3c8]胜利：摧毁敌方全部总部。失败：己方（含盟友）全部总部被毁。\n2 名 AI 盟友协同作战，对抗 2 名敌方 AI 指挥官。[/color]"
 	column.add_child(body)
 	var button_row: HBoxContainer = HBoxContainer.new()
 	button_row.alignment = BoxContainer.ALIGNMENT_END
@@ -847,7 +868,7 @@ func _build_start_overlay() -> void:
 	intro.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	intro.add_theme_font_size_override("normal_font_size", 15)
 	intro.add_theme_color_override("default_color", C_TEXT)
-	intro.text = "[color=#9fb3c8]你没有自己的基地和部队，也不能直接微操。[/color]\n[color=#dce7f2]你是战略指挥官：用 8 种战略指令改变 AI 盟友的计划。它会自行运营、造兵、侦察、攻防、回防和换家，并在右侧告诉你为什么听、为什么拒绝。[/color]\n[color=#f2cc70]2 名 AI 盟友 vs 2 名敌方 AI 指挥官 · 在指令面板上方选择指挥对象 · 摧毁敌方全部总部获胜。[/color]"
+	intro.text = "[color=#9fb3c8]你没有自己的基地和部队，也不能直接微操。[/color]\n[color=#dce7f2]你是战略指挥官：用 9 种战略指令改变 AI 盟友的计划。它会自行运营、造兵、侦察、攻防、回防和换家，并在右侧告诉你为什么听、为什么拒绝。[/color]\n[color=#f2cc70]2 名 AI 盟友 vs 2 名敌方 AI 指挥官 · 在指令面板上方选择指挥对象 · 摧毁敌方全部总部获胜。[/color]"
 	column.add_child(intro)
 
 	var map_title: Label = _label("选择地图（宏观布局固定，矿脉、障碍、中立生物与特殊点每局随机） · 人口上限 100", 13, C_GOLD)
@@ -873,10 +894,10 @@ func _build_start_overlay() -> void:
 	grid.add_theme_constant_override("v_separation", 12)
 	column.add_child(grid)
 	var cards: Array[Array] = [
-		["8 种战略指令", "在指令栏上方选择指挥对象（所有AI / 单个盟友）。\n进攻 · 全员 · 防守 · 集结 · 撤退 · 侦察 · 扩张 · 产能\n左键地图落点，右键取消；指令会显示接受或拒绝理由。"],
-		["编队波次", "进攻和撤退按已编队部队执行；集结指令会保留到取消，新兵优先前往集结点，已出发的编队不受影响。"],
+		["9 种战略指令", "在指令栏上方选择指挥对象（所有AI / 单个盟友）。\n1 进攻 · Q 全员 · 2 防守 · W 全防 · 3 扩张 · E 产能 · 4 侦察 · R 骚扰 · F 集结\n按对应键选择指令，左键地图落点，右键取消；指令会显示接受或拒绝理由。"],
+		["编队波次", "进攻按已编队部队执行；右键取消进攻指令时部队自动撤往集结点。集结指令会保留到取消，新兵优先前往集结点，已出发的编队不受影响。"],
 		["AI 自主运营", "经济、造兵、侦察、攻防、回防、换家与特殊点全部自行决策，人类不能直接微操。右上角「性格」可调整盟友 AI 的进攻、扩张、应急资源与出兵配比。"],
-		["读图与选中", "左键点选或拖框查看任意阵营的单位、建筑、资源点和特殊点；选中时显示射程/汲取范围虚线，不影响 AI。WASD、屏幕边缘、滚轮可移动镜头。"],
+		["读图与选中", "左键点选或拖框查看任意阵营的单位、建筑、资源点和特殊点；选中时显示射程/汲取范围虚线，不影响 AI。方向键、屏幕边缘、滚轮可移动镜头。"],
 	]
 	for card_data in cards:
 		var card: PanelContainer = PanelContainer.new()
@@ -1706,6 +1727,10 @@ func _on_voice_toggled(pressed: bool) -> void:
 		_stop_voice()
 	_update_voice_button()
 
+func toggle_voice() -> void:
+	_on_voice_toggled(not _voice_enabled)
+	show_notice("AI 语音：%s" % ("开" if _voice_enabled else "关"), C_ACCENT, 1.5)
+
 func _stop_voice() -> void:
 	_voice_native_watch = false
 	_voice_native_watch_time = 0.0
@@ -1889,7 +1914,7 @@ func _update_status_label() -> void:
 		status_label.text = "当前指令：%s · 左键点击地图放置，右键取消" % GameData.ping_name(_pending_ping_type)
 		status_label.add_theme_color_override("font_color", C_GOLD)
 	else:
-		status_label.text = "1–8 选指令 · 左键地图落点 · 右键取消 · WASD / 屏幕边缘平移 · 滚轮缩放"
+		status_label.text = "1/Q/2/W/3/E/4/R/F 选指令 · 左键地图落点 · 右键取消 · 右键取消进攻会自动撤退到集结点"
 		status_label.add_theme_color_override("font_color", C_DIM)
 
 # ---------------------------------------------------------------------------
@@ -2142,6 +2167,20 @@ func _on_speed_pressed(value: float) -> void:
 	if game != null:
 		game.set_speed(value)
 		_refresh_top()
+
+func cycle_speed(direction: int = 1) -> void:
+	if game == null:
+		return
+	var speeds: Array[float] = [1.0, 1.5, 2.0]
+	var index: int = 0
+	for i in range(speeds.size()):
+		if is_equal_approx(speeds[i], game.speed):
+			index = i
+			break
+	var next_index: int = clampi(index + direction, 0, speeds.size() - 1)
+	game.set_speed(speeds[next_index])
+	_refresh_top()
+	show_notice("游戏速度：%s×" % str(speeds[next_index]), C_ACCENT, 1.5)
 
 func _on_restart_pressed() -> void:
 	restart_requested.emit()

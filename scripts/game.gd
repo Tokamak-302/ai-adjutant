@@ -58,6 +58,7 @@ var next_wave_time: float = WAVE_BASE
 var wave_history: Array[Dictionary] = []
 var kill_log: Array[Dictionary] = []
 var battle_log: Array[Dictionary] = []
+var last_attacked_ally_hqs: Dictionary = {}
 var first_wave_spawned: bool = false
 var income_total: Dictionary = {0: 0.0, 1: 0.0}
 var ping_markers: Dictionary = {}
@@ -131,6 +132,7 @@ func start(p_seed: int, p_visual: bool = true, p_multi_ai: bool = false, p_map_v
 	wave_history.clear()
 	kill_log.clear()
 	battle_log.clear()
+	last_attacked_ally_hqs.clear()
 	first_wave_spawned = false
 	ping_markers.clear()
 	projectiles.clear()
@@ -1399,6 +1401,31 @@ func _special_damage_multiplier(team: int, pos: Vector3) -> float:
 				return 1.15
 	return 1.0
 
+func on_entity_damaged(entity: Entity, source: Node = null) -> void:
+	if entity is Building:
+		var building: Building = entity as Building
+		if building.building_kind == "hq" and GameData.is_allied_team(building.team):
+			last_attacked_ally_hqs[building.team] = {"building": building, "time": sim_time}
+
+func get_last_attacked_ally_hq(target_team: int = -1, max_age: float = -1.0) -> Building:
+	var best: Building = null
+	var best_time: float = -1.0
+	for key in last_attacked_ally_hqs.keys():
+		var team_id: int = int(key)
+		if target_team >= 0 and team_id != target_team:
+			continue
+		var entry: Dictionary = last_attacked_ally_hqs[key]
+		var building: Building = entry.get("building") as Building
+		if building == null or not is_instance_valid(building) or not building.alive:
+			continue
+		var attack_time: float = float(entry.get("time", -1.0))
+		if max_age >= 0.0 and sim_time - attack_time > max_age:
+			continue
+		if attack_time > best_time:
+			best_time = attack_time
+			best = building
+	return best
+
 func on_entity_died(entity: Entity, source: Node = null) -> void:
 	if entity == null:
 		return
@@ -1464,13 +1491,20 @@ func _update_economy(dt: float) -> void:
 			if d <= GameData.HQ_ABSORB_RADIUS and d < nearest_d:
 				nearest_d = d
 				nearest_hq = b
-		if nearest_hq != null and n.team != nearest_hq.team:
-			# A captured vein cannot keep serving the previous owner's worker.
+		if nearest_hq != null:
+			if n.team != nearest_hq.team:
+				# A captured vein cannot keep serving the previous owner's worker.
+				if n.assigned_worker != null and is_instance_valid(n.assigned_worker):
+					var old_worker = n.assigned_worker
+					if old_worker.team != nearest_hq.team:
+						release_worker(old_worker)
+				n.set_team(nearest_hq.team)
+		elif n.team != -1:
+			# No active HQ absorbs this vein anymore (for example, after an
+			# expansion HQ is destroyed); clear its owner so it can be reclaimed.
 			if n.assigned_worker != null and is_instance_valid(n.assigned_worker):
-				var old_worker = n.assigned_worker
-				if old_worker.team != nearest_hq.team:
-					release_worker(old_worker)
-			n.set_team(nearest_hq.team)
+				release_worker(n.assigned_worker)
+			n.set_team(-1)
 	_release_inactive_worker_assignments()
 	for b in buildings:
 		if not b.alive or b.building_kind != "hq" or b.constructing:
@@ -1723,6 +1757,11 @@ func _resolve_unit_overlaps() -> void:
 							continue
 						var b: Unit = units[j]
 						if not b.alive:
+							continue
+						# Air units have no collision volume against ground traffic.
+						# They only maintain soft spacing with friendly air units,
+						# whether holding position, moving, or attacking.
+						if a.flying != b.flying:
 							continue
 						# Units may only push friendly units aside; neutral and enemy
 						# units stay put so the player's units cannot shove other armies.
@@ -1991,6 +2030,10 @@ func _add_ping_shape(root: Node3D, mat: Material, shape: String) -> void:
 			_add_ping_bar(root, mat, Vector2(0, 3.9), Vector2(-3.1, 0), 0.36)
 			_add_ping_bar(root, mat, Vector2(-3.1, 0), Vector2(0, -3.9), 0.36)
 			_add_ping_dot(root, mat, 0.58, Vector3(0, 0.45, 0))
+		"bolt":
+			_add_ping_bar(root, mat, Vector2(1.2, -3.8), Vector2(-2.4, -0.5), 0.38)
+			_add_ping_bar(root, mat, Vector2(-2.4, -0.5), Vector2(0.4, -0.5), 0.38)
+			_add_ping_bar(root, mat, Vector2(0.4, -0.5), Vector2(-1.2, 3.8), 0.38)
 		"gear":
 			_add_ping_ring(root, mat, 2.2, 2.55, Vector3(0, 0.15, 0), Vector3(1, 0.22, 1))
 			for i in range(8):

@@ -145,6 +145,17 @@ func _run() -> void:
 		return
 	print("PASS ping mode clears the selection and toggles off")
 
+	for ping_type in GameData.PING_ORDER:
+		var expected_label: String = String(GameData.ping_hotkey_label(ping_type))
+		var button: Button = scene.hud.ping_buttons.get(ping_type, null)
+		if button == null or not button.text.begins_with(expected_label + "  "):
+			_fail("ping button %s should show hotkey %s, got %s" % [ping_type, expected_label, str(button.text if button != null else "<missing>")])
+			return
+		if not button.tooltip_text.contains("快捷键：" + expected_label):
+			_fail("ping button %s tooltip should show hotkey %s" % [ping_type, expected_label])
+			return
+	print("PASS ping buttons show the left-hand hotkeys")
+
 	var shapes: Dictionary = {}
 	for ping_type in GameData.PING_ORDER:
 		var ping_def: Dictionary = GameData.PINGS[ping_type]
@@ -152,7 +163,7 @@ func _run() -> void:
 	if shapes.size() != GameData.PING_ORDER.size():
 		_fail("each strategic ping should map to its own cursor shape")
 		return
-	print("PASS all eight strategic pings have distinct cursor shapes")
+	print("PASS all strategic pings have distinct cursor shapes")
 	for ping_type in GameData.PING_ORDER:
 		scene.hud.select_ping_type(ping_type)
 		await process_frame
@@ -163,6 +174,68 @@ func _run() -> void:
 			return
 	scene.hud.clear_pending_ping()
 	print("PASS strategic ping modes draw their dedicated cursor shapes")
+
+	# New shortcuts: Tab cycles the command target, [ / ] change speed, V toggles
+	# voice, X cancels the most recently accepted command and Z focuses a
+	# recently attacked allied HQ.
+	var original_target: int = scene.hud.get_command_target_team()
+	scene.hud.cycle_command_target(1)
+	var cycled_target: int = scene.hud.get_command_target_team()
+	if cycled_target == original_target:
+		_fail("cycle_command_target should advance the command target")
+		return
+	scene.hud.cycle_command_target(-1)
+	if scene.hud.get_command_target_team() != original_target:
+		_fail("cycle_command_target should cycle back")
+		return
+	print("PASS Tab shortcut cycles the command target")
+
+	scene.game.set_speed(1.0)
+	scene.hud.cycle_speed(1)
+	if not is_equal_approx(scene.game.speed, 1.5):
+		_fail("] should raise game speed to 1.5, got %.2f" % scene.game.speed)
+		return
+	scene.hud.cycle_speed(-1)
+	if not is_equal_approx(scene.game.speed, 1.0):
+		_fail("[ should lower game speed back to 1.0, got %.2f" % scene.game.speed)
+		return
+	print("PASS [ / ] shortcuts cycle game speed")
+
+	var voice_before: bool = scene.hud._voice_enabled
+	scene.hud.toggle_voice()
+	if voice_before == scene.hud._voice_enabled:
+		_fail("V shortcut should toggle voice")
+		return
+	scene.hud.toggle_voice()
+	print("PASS V shortcut toggles voice")
+
+	scene.hud._on_command_target_pressed(0)
+	var commander: AICommander = scene.game.get_ai_for_team(0)
+	var rally_pos: Vector3 = scene.game.get_primary_hq_position(0)
+	var cancel_result: Dictionary = scene.game.player_ping("rally", rally_pos, 0)
+	var cancel_id: int = int(cancel_result.get("id", 0))
+	if cancel_id == 0 or commander == null:
+		_fail("expected a rally ping for the X shortcut test")
+		return
+	for i in range(60):
+		scene.game.step_sim(Game.FIXED_DT)
+		if String(commander.pings_by_id.get(cancel_id, {}).get("status", "")) == "accepted":
+			break
+	scene._cancel_latest_accepted_ping()
+	var canceled_ping: Dictionary = commander.pings_by_id.get(cancel_id, {})
+	if String(canceled_ping.get("status", "")) != "canceled":
+		_fail("X shortcut should cancel the newest accepted command, status=%s" % String(canceled_ping.get("status", "")))
+		return
+	scene.hud._on_command_target_pressed(original_target)
+	print("PASS X shortcut cancels the most recently accepted command")
+
+	scene.camera_target = Vector3.ZERO
+	own_hq.take_damage(1.0)
+	scene._focus_recent_attacked_base()
+	if Vector2(scene.camera_target.x - own_hq.global_position.x, scene.camera_target.z - own_hq.global_position.z).length() > 2.0:
+		_fail("Z shortcut should focus the recently attacked allied HQ")
+		return
+	print("PASS Z shortcut focuses a recently attacked allied HQ")
 
 	print("UI test complete: all checks passed")
 	quit(0)

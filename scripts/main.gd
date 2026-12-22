@@ -11,6 +11,7 @@ const PAN_SPEED := 42.0
 const EDGE_PAN_MARGIN := 8.0
 const SELECT_DRAG_THRESHOLD := 6.0
 const SELECT_SCREEN_PADDING := 6.0
+const RECENT_ATTACK_FOCUS_WINDOW := 60.0
 
 var game: Game = null
 var camera: Camera3D = null
@@ -234,6 +235,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		_handle_mouse_button(event as InputEventMouseButton)
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var key_event: InputEventKey = event as InputEventKey
+		if key_event.pressed and not key_event.echo and key_event.keycode == KEY_TAB:
+			if hud != null and game != null and not hud.is_modal_open():
+				hud.cycle_command_target(-1 if key_event.shift_pressed else 1)
+				get_viewport().set_input_as_handled()
+				return
 	if _middle_dragging:
 		if event is InputEventMouseMotion:
 			_update_middle_drag((event as InputEventMouseMotion).position)
@@ -305,14 +313,40 @@ func _handle_key(event: InputEventKey) -> void:
 		_focus_ally_base()
 		get_viewport().set_input_as_handled()
 		return
-	var ping_index: int = code - KEY_1
-	if ping_index >= 0 and ping_index < GameData.PING_ORDER.size():
-		var ping_type: String = GameData.PING_ORDER[ping_index]
+	if code == KEY_X:
+		_cancel_latest_accepted_ping()
+		get_viewport().set_input_as_handled()
+		return
+	if code == KEY_C:
+		_focus_rally_point()
+		get_viewport().set_input_as_handled()
+		return
+	if code == KEY_Z:
+		_focus_recent_attacked_base()
+		get_viewport().set_input_as_handled()
+		return
+	if code == KEY_BRACKETLEFT:
+		hud.cycle_speed(-1)
+		get_viewport().set_input_as_handled()
+		return
+	if code == KEY_BRACKETRIGHT:
+		hud.cycle_speed(1)
+		get_viewport().set_input_as_handled()
+		return
+	if code == KEY_V:
+		hud.toggle_voice()
+		get_viewport().set_input_as_handled()
+		return
+	for ping_type_value in GameData.PING_ORDER:
+		var ping_type: String = String(ping_type_value)
+		if code != GameData.ping_hotkey_code(ping_type):
+			continue
 		if hud.get_pending_ping_type() == ping_type:
 			hud.clear_pending_ping()
 		else:
 			hud.select_ping_type(ping_type)
 		get_viewport().set_input_as_handled()
+		return
 
 func _handle_mouse_button(event: InputEventMouseButton) -> void:
 	if game == null or hud.is_modal_open():
@@ -413,9 +447,86 @@ func _focus_ally_base() -> void:
 	var focus_team: int = GameData.TEAM_ALLY
 	if hud != null and hud.get_command_target_team() >= 0:
 		focus_team = hud.get_command_target_team()
-	var pos: Vector3 = game.get_primary_hq_position(focus_team)
+	_set_camera_focus(game.get_primary_hq_position(focus_team))
+
+func _set_camera_focus(pos: Vector3) -> void:
 	camera_target = Vector3(clampf(pos.x, -_camera_bound(), _camera_bound()), 0.0, clampf(pos.z, -_camera_bound(), _camera_bound()))
 	_apply_camera_transform()
+
+func _focus_rally_point() -> void:
+	if game == null:
+		return
+	var commander: AICommander = null
+	if hud != null and hud.get_command_target_team() >= 0:
+		commander = game.get_ai_for_team(hud.get_command_target_team())
+	if commander == null:
+		commander = game.ai
+	if commander == null:
+		return
+	_set_camera_focus(commander.get_rally_position())
+	if hud != null:
+		hud.show_notice("镜头：集结点", Color(0.62, 0.72, 0.83), 1.5)
+
+func _focus_recent_attacked_base() -> void:
+	if game == null:
+		return
+	var target_team: int = -1
+	if hud != null:
+		target_team = hud.get_command_target_team()
+	var hq: Building = game.get_last_attacked_ally_hq(target_team, RECENT_ATTACK_FOCUS_WINDOW)
+	if hq == null:
+		_focus_ally_base()
+		if hud != null:
+			hud.show_notice("近期没有盟友基地遭受攻击", Color(0.62, 0.72, 0.83), 2.0)
+		return
+	_set_camera_focus(hq.global_position)
+	if hud != null:
+		hud.show_notice("镜头：%s 总部遇袭" % GameData.team_name(hq.team), Color(1.0, 0.62, 0.32), 2.0)
+
+func _cancel_latest_accepted_ping() -> void:
+	if game == null:
+		return
+	var target_team: int = -1
+	if hud != null:
+		target_team = hud.get_command_target_team()
+	var teams: Array[int] = []
+	if target_team >= 0:
+		teams.append(target_team)
+	else:
+		teams = game.get_friendly_ai_teams()
+	var best_id: int = 0
+	var best_team: int = -1
+	var best_type: String = ""
+	var best_time: float = -1.0
+	for team_id in teams:
+		var commander: AICommander = game.get_ai_for_team(team_id)
+		if commander == null:
+			continue
+		for key in commander.pings_by_id.keys():
+			var ping: Dictionary = commander.pings_by_id[key]
+			if bool(ping.get("auto", false)):
+				continue
+			if String(ping.get("status", "")) != "accepted":
+				continue
+			var accepted_at: float = float(ping.get("accepted_at", -1.0))
+			if accepted_at <= 0.0:
+				accepted_at = float(ping.get("time", 0.0))
+			var ping_id: int = int(ping.get("id", 0))
+			if accepted_at > best_time or (is_equal_approx(accepted_at, best_time) and ping_id > best_id):
+				best_time = accepted_at
+				best_id = ping_id
+				best_team = team_id
+				best_type = String(ping.get("type", ""))
+	if best_id == 0:
+		if hud != null:
+			hud.show_notice("没有可取消的已接受指令", Color(0.62, 0.72, 0.83), 2.0)
+		return
+	var chosen: AICommander = game.get_ai_for_team(best_team)
+	if chosen != null:
+		chosen.cancel_ping(best_id)
+	if hud != null:
+		var suffix: String = "，部队将撤回集结点" if best_type in ["attack", "all_in"] else ""
+		hud.show_notice("已取消最近指令：%s%s" % [GameData.ping_label(best_type), suffix], Color(0.62, 0.72, 0.83), 2.5)
 
 func _on_ping_mode_changed(ping_type: String) -> void:
 	if ping_type != "":
@@ -759,13 +870,13 @@ func _update_minimap_camera() -> void:
 
 func _process_camera_pan(delta: float) -> void:
 	var input_dir: Vector2 = Vector2.ZERO
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+	if Input.is_key_pressed(KEY_LEFT):
 		input_dir.x -= 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+	if Input.is_key_pressed(KEY_RIGHT):
 		input_dir.x += 1.0
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+	if Input.is_key_pressed(KEY_UP):
 		input_dir.y -= 1.0
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+	if Input.is_key_pressed(KEY_DOWN):
 		input_dir.y += 1.0
 	if not _selecting and _screenshot_path == "":
 		input_dir += _edge_pan_direction()

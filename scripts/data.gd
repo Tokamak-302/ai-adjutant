@@ -136,15 +136,55 @@ const FOOTPRINTS := {
 	"tower": [Vector2i(0, 0)],
 }
 
-const PING_ORDER: Array[String] = ["attack", "all_in", "defend", "rally", "retreat", "scout", "expand", "production"]
+# Player-command order. "retreat" stays in PINGS as an internal order
+# (attack-cancel / understrength retreat) but is not a button.
+const PING_ORDER: Array[String] = [
+	"attack", "all_in",
+	"defend", "all_defend",
+	"expand", "production",
+	"scout", "harass",
+	"rally",
+]
+# Hotkeys sit under the left hand in a 1-Q-2-W-3-E-4-R-F row, following the
+# button order above. W used to pan the camera; panning is now arrow keys and
+# screen-edge scrolling so it no longer conflicts with 全员防御.
+const PING_HOTKEYS := {
+	"attack": {"code": KEY_1, "label": "1"},
+	"all_in": {"code": KEY_Q, "label": "Q"},
+	"defend": {"code": KEY_2, "label": "2"},
+	"all_defend": {"code": KEY_W, "label": "W"},
+	"expand": {"code": KEY_3, "label": "3"},
+	"production": {"code": KEY_E, "label": "E"},
+	"scout": {"code": KEY_4, "label": "4"},
+	"harass": {"code": KEY_R, "label": "R"},
+	"rally": {"code": KEY_F, "label": "F"},
+}
+
+static func ping_hotkey_code(ping_type: String) -> int:
+	var entry: Dictionary = PING_HOTKEYS.get(ping_type, {})
+	return int(entry.get("code", 0))
+
+static func ping_hotkey_label(ping_type: String) -> String:
+	var entry: Dictionary = PING_HOTKEYS.get(ping_type, {})
+	return String(entry.get("label", ""))
+
+const PING_GROUPS: Array[Dictionary] = [
+	{"label": "进攻", "types": ["attack", "all_in"]},
+	{"label": "防御", "types": ["defend", "all_defend"]},
+	{"label": "建造", "types": ["expand", "production"]},
+	{"label": "侦察", "types": ["scout", "harass"]},
+	{"label": "集结", "types": ["rally"]},
+]
 
 const PINGS := {
 	"attack": {"name": "进攻这里", "short": "进攻", "color": Color(1.0, 0.48, 0.22), "shape": "crosshair"},
 	"all_in": {"name": "全员进攻这里", "short": "全员", "color": Color(1.0, 0.22, 0.10), "shape": "star"},
 	"defend": {"name": "防守这里", "short": "防守", "color": Color(0.35, 0.78, 1.0), "shape": "shield"},
+	"all_defend": {"name": "全员防御这里", "short": "全防", "color": Color(0.18, 0.62, 0.92), "shape": "chevron"},
 	"rally": {"name": "到这里集结", "short": "集结", "color": Color(0.95, 0.88, 0.35), "shape": "flag"},
 	"retreat": {"name": "撤退", "short": "撤退", "color": Color(1.0, 0.32, 0.55), "shape": "chevron"},
 	"scout": {"name": "侦察这里", "short": "侦察", "color": Color(0.58, 0.95, 0.52), "shape": "eye"},
+	"harass": {"name": "骚扰敌方建筑", "short": "骚扰", "color": Color(0.98, 0.42, 0.62), "shape": "bolt"},
 	"expand": {"name": "到这里扩张", "short": "扩张", "color": Color(0.78, 0.55, 1.0), "shape": "diamond"},
 	"production": {"name": "补充产能", "short": "产能", "color": Color(0.95, 0.62, 0.78), "shape": "gear"},
 }

@@ -125,7 +125,8 @@ func _test_auto_retreat(understrength: bool) -> void:
 		_check("auto-retreat: weak force gets an automatic retreat", not retreat.is_empty() and bool(retreat.get("auto", false)), "retreat=%s" % str(retreat))
 		_check("auto-retreat: weak squad is retreating", game.ai.squad_state == "retreating", "state=%s" % str(game.ai.squad_state))
 	else:
-		_check("auto-retreat: strong force keeps attacking posture (no retreat)", retreat.is_empty(), "retreat=%s" % str(retreat))
+		_check("auto-retreat: canceling attack sends strong force to rally", not retreat.is_empty() and bool(retreat.get("auto", false)), "retreat=%s" % str(retreat))
+		_check("auto-retreat: strong squad is retreating", game.ai.squad_state == "retreating", "state=%s" % str(game.ai.squad_state))
 	game.queue_free()
 
 func _new_isolated_game() -> Game:

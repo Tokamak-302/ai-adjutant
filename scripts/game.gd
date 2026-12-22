@@ -11,6 +11,12 @@ const FOG_PLANE_HEIGHT := 1.07
 const VISIBILITY_INTERVAL := 0.2
 const SfxManagerScript := preload("res://scripts/sfx_manager.gd")
 const FogOverlayScript := preload("res://scripts/fog_overlay.gd")
+# Unit spatial index: 8m buckets keep target scans O(query area) instead of scanning
+# every unit in the battle. Collision uses the same grid with a 3x3 neighborhood.
+const SPATIAL_BUCKET_SIZE := 8.0
+const SPATIAL_BUCKET_INV := 0.125
+const SPATIAL_BUCKET_OFFSET := 64
+const SPATIAL_BUCKET_STRIDE := 256
 
 var visual_enabled: bool = true
 var sfx_manager: Node = null
@@ -63,6 +69,10 @@ var _tree_entries: Array[Dictionary] = []
 var _step_count: int = 0
 var _accumulator: float = 0.0
 var _primary_hq_cache: Dictionary = {}
+var _unit_grid: Dictionary = {}
+var _unit_grid_dirty: bool = true
+var _unit_grid_max_radius: float = 1.2
+var _unit_grid_size: int = -1
 
 func _process(delta: float) -> void:
 	if not running or paused or game_over:
@@ -93,6 +103,10 @@ func start(p_seed: int, p_visual: bool = true, p_multi_ai: bool = false, p_map_v
 	result = ""
 	result_detail = ""
 	units.clear()
+	_unit_grid.clear()
+	_unit_grid_dirty = true
+	_unit_grid_max_radius = 1.2
+	_unit_grid_size = -1
 	buildings.clear()
 	resource_nodes.clear()
 	special_points.clear()
@@ -800,6 +814,7 @@ func spawn_unit(team: int, unit_type: String, world_pos: Vector3, is_creep: bool
 	u.setup(self, team, unit_type, world_pos, is_creep)
 	units_root.add_child(u)
 	units.append(u)
+	_unit_grid_dirty = true
 	return u
 
 func get_team_unit_count(team: int) -> int:
@@ -1000,70 +1015,166 @@ func count_team_barracks(team: int, include_constructing: bool = true) -> int:
 				count += 1
 	return count
 
+func _unit_bucket_key(pos: Vector3) -> int:
+	var bx: int = floori(pos.x * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var bz: int = floori(pos.z * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	return bx * SPATIAL_BUCKET_STRIDE + bz
+
+func _fill_unit_grid(grid: Dictionary) -> float:
+	grid.clear()
+	var max_radius := 1.2
+	for i in range(units.size()):
+		var u: Unit = units[i]
+		if not u.alive:
+			continue
+		if u.radius > max_radius:
+			max_radius = u.radius
+		var key: int = _unit_bucket_key(u.global_position)
+		if grid.has(key):
+			var bucket: Array = grid[key]
+			bucket.append(i)
+		else:
+			grid[key] = [i]
+	return max_radius
+
+func _ensure_unit_spatial_index() -> void:
+	# Tests may edit `units` directly. A size change still invalidates the index.
+	if _unit_grid_size != units.size():
+		_unit_grid_dirty = true
+	if not _unit_grid_dirty:
+		return
+	_unit_grid_size = units.size()
+	_unit_grid_max_radius = _fill_unit_grid(_unit_grid)
+	_unit_grid_dirty = false
+
+func invalidate_unit_spatial_index() -> void:
+	_unit_grid_dirty = true
+	_unit_grid_size = -1
+
 func find_nearest_enemy(attacker: Entity, radius: float, can_attack_air: bool, include_buildings: bool = true) -> Entity:
 	if attacker == null or not attacker.alive:
 		return null
-	var best: Entity = null
-	var best_d := 1e20
+	_ensure_unit_spatial_index()
 	var allows_buildings := include_buildings
 	if attacker is Unit and (attacker as Unit).is_creep:
 		allows_buildings = false
-	for u in units:
-		if not u.alive or GameData.teams_allied(u.team, attacker.team):
-			continue
-		if u.team == GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:
-			continue
-		if u.team != GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:
-			pass
-		elif u.team == GameData.TEAM_NEUTRAL and attacker.team != GameData.TEAM_NEUTRAL:
-			pass
-		if u.is_air() and not can_attack_air:
-			continue
-		var d := attacker.horizontal_distance_to(u)
-		if d <= radius + u.radius:
-			if d < best_d:
-				best_d = d
-				best = u
+	var center: Vector3 = attacker.get_horizontal_position()
+	var search_radius: float = radius + _unit_grid_max_radius
+	var min_bx: int = floori((center.x - search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var max_bx: int = floori((center.x + search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var min_bz: int = floori((center.z - search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var max_bz: int = floori((center.z + search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var best: Entity = null
+	var best_d2: float = INF
+	var best_idx: int = 0x7fffffff
+	var us: Array[Unit] = units
+	for bz in range(min_bz, max_bz + 1):
+		for bx in range(min_bx, max_bx + 1):
+			var bucket: Variant = _unit_grid.get(bx * SPATIAL_BUCKET_STRIDE + bz)
+			if bucket == null:
+				continue
+			for item in bucket:
+				var idx: int = int(item)
+				var u: Unit = us[idx]
+				if not u.alive or GameData.teams_allied(u.team, attacker.team):
+					continue
+				if u.team == GameData.TEAM_NEUTRAL and attacker.team == GameData.TEAM_NEUTRAL:
+					continue
+				if u.is_air() and not can_attack_air:
+					continue
+				var dx: float = u.global_position.x - center.x
+				var dz: float = u.global_position.z - center.z
+				var reach: float = radius + u.radius
+				var d2: float = dx * dx + dz * dz
+				if d2 <= reach * reach and (d2 < best_d2 or (d2 == best_d2 and idx < best_idx)):
+					best_d2 = d2
+					best_idx = idx
+					best = u
 	if best != null:
 		return best
 	if not allows_buildings:
 		return null
+	var best_b: Entity = null
+	var best_bd: float = 1e20
 	for b in buildings:
 		if not b.alive or GameData.teams_allied(b.team, attacker.team) or b.team == GameData.TEAM_NEUTRAL:
 			continue
-		var d := attacker.horizontal_distance_to(b)
-		if d <= radius + b.radius:
-			if d < best_d:
-				best_d = d
-				best = b
-	return best
+		var d: float = attacker.horizontal_distance_to(b)
+		if d <= radius + b.radius and d < best_bd:
+			best_bd = d
+			best_b = b
+	return best_b
 
 func find_heal_target(unit: Unit, radius: float) -> Unit:
+	if unit == null:
+		return null
+	_ensure_unit_spatial_index()
+	var center: Vector3 = unit.get_horizontal_position()
+	var search_radius: float = radius + _unit_grid_max_radius
+	var min_bx: int = floori((center.x - search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var max_bx: int = floori((center.x + search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var min_bz: int = floori((center.z - search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var max_bz: int = floori((center.z + search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
 	var best: Unit = null
-	var best_ratio := 1.0
-	for u in units:
-		if not u.alive or u == unit or u.team != unit.team or u.is_creep or u.is_worker():
-			continue
-		if u.hp >= u.max_hp - 0.5:
-			continue
-		if unit.horizontal_distance_to(u) > radius + u.radius:
-			continue
-		var ratio := u.hp / u.max_hp
-		if ratio < best_ratio:
-			best_ratio = ratio
-			best = u
+	var best_ratio: float = 1.0
+	var best_idx: int = 0x7fffffff
+	var us: Array[Unit] = units
+	for bz in range(min_bz, max_bz + 1):
+		for bx in range(min_bx, max_bx + 1):
+			var bucket: Variant = _unit_grid.get(bx * SPATIAL_BUCKET_STRIDE + bz)
+			if bucket == null:
+				continue
+			for item in bucket:
+				var idx: int = int(item)
+				var u: Unit = us[idx]
+				if not u.alive or u == unit or u.team != unit.team or u.is_creep or u.is_worker():
+					continue
+				if u.hp >= u.max_hp - 0.5:
+					continue
+				var dx: float = u.global_position.x - center.x
+				var dz: float = u.global_position.z - center.z
+				var reach: float = radius + u.radius
+				if dx * dx + dz * dz > reach * reach:
+					continue
+				var ratio: float = u.hp / u.max_hp
+				if ratio < best_ratio or (ratio == best_ratio and idx < best_idx):
+					best_ratio = ratio
+					best_idx = idx
+					best = u
 	return best
 
 func find_debuff_target(unit: Unit, radius: float) -> Unit:
+	if unit == null:
+		return null
+	_ensure_unit_spatial_index()
+	var center: Vector3 = unit.get_horizontal_position()
+	var search_radius: float = radius + _unit_grid_max_radius
+	var min_bx: int = floori((center.x - search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var max_bx: int = floori((center.x + search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var min_bz: int = floori((center.z - search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
+	var max_bz: int = floori((center.z + search_radius) * SPATIAL_BUCKET_INV) + SPATIAL_BUCKET_OFFSET
 	var best: Unit = null
-	var best_d := 1e20
-	for u in units:
-		if not u.alive or GameData.teams_allied(u.team, unit.team) or u.is_creep or u.is_worker():
-			continue
-		var d := unit.horizontal_distance_to(u)
-		if d <= radius + u.radius and d < best_d:
-			best_d = d
-			best = u
+	var best_d2: float = INF
+	var best_idx: int = 0x7fffffff
+	var us: Array[Unit] = units
+	for bz in range(min_bz, max_bz + 1):
+		for bx in range(min_bx, max_bx + 1):
+			var bucket: Variant = _unit_grid.get(bx * SPATIAL_BUCKET_STRIDE + bz)
+			if bucket == null:
+				continue
+			for item in bucket:
+				var idx: int = int(item)
+				var u: Unit = us[idx]
+				if not u.alive or GameData.teams_allied(u.team, unit.team) or u.is_creep or u.is_worker():
+					continue
+				var dx: float = u.global_position.x - center.x
+				var dz: float = u.global_position.z - center.z
+				var reach: float = radius + u.radius
+				var d2: float = dx * dx + dz * dz
+				if d2 <= reach * reach and (d2 < best_d2 or (d2 == best_d2 and idx < best_idx)):
+					best_d2 = d2
+					best_idx = idx
+					best = u
 	return best
 
 func unit_perform_attack(attacker: Unit, target: Entity) -> void:
@@ -1456,6 +1567,7 @@ func _cleanup_dead() -> void:
 				release_worker(u)
 			units.erase(u)
 			u.queue_free()
+	_unit_grid_dirty = true
 
 func _check_game_over() -> void:
 	if game_over:
@@ -1508,41 +1620,78 @@ func _update_unit_blockers() -> void:
 
 ## Push every overlapping pair apart. Ground units may only move onto a cell
 ## they could legally step to, so separation never shoves them through walls.
+func _fill_collision_unit_grid(grid: Dictionary, keys: Array) -> void:
+	grid.clear()
+	keys.resize(units.size())
+	for i in range(units.size()):
+		var u: Unit = units[i]
+		if not u.alive:
+			keys[i] = -1
+			continue
+		var key: int = _unit_bucket_key(u.global_position)
+		keys[i] = key
+		if grid.has(key):
+			var bucket: Array = grid[key]
+			bucket.append(i)
+		else:
+			grid[key] = [i]
+
 func _resolve_unit_overlaps() -> void:
+	var grid: Dictionary = {}
+	var keys: Array = []
 	for _pass_index in range(3):
+		# Rebuild each pass so separation applied in the previous pass is visible.
+		_fill_collision_unit_grid(grid, keys)
 		for i in range(units.size()):
 			var a: Unit = units[i]
 			if not a.alive:
 				continue
-			for j in range(i + 1, units.size()):
-				var b: Unit = units[j]
-				if not b.alive:
-					continue
-				# Units may only push friendly units aside; neutral and enemy units
-				# stay put so the player's units cannot shove other armies around.
-				if not GameData.teams_allied(a.team, b.team):
-					continue
-				var pa: Vector3 = a.get_horizontal_position()
-				var pb: Vector3 = b.get_horizontal_position()
-				var dx: float = pb.x - pa.x
-				var dz: float = pb.z - pa.z
-				var dist: float = sqrt(dx * dx + dz * dz)
-				var min_dist: float = (a.radius + b.radius) * GameData.UNIT_COLLISION_FACTOR
-				if dist >= min_dist:
-					continue
-				var dir_x: float
-				var dir_z: float
-				if dist > 0.001:
-					dir_x = dx / dist
-					dir_z = dz / dist
-				else:
-					# Deterministic fallback direction for perfectly stacked units.
-					var ang: float = float((a.get_instance_id() + b.get_instance_id()) % 6283) * 0.001
-					dir_x = cos(ang)
-					dir_z = sin(ang)
-				var push: float = (min_dist - dist) * 0.52
-				_try_push_unit(a, Vector3(-dir_x * push, 0.0, -dir_z * push))
-				_try_push_unit(b, Vector3(dir_x * push, 0.0, dir_z * push))
+			# Use the pass-start bucket of a. Other units move during the pass, but
+			# every pair that was close at pass start is still visited; distances
+			# below are always computed from the current positions.
+			var a_key: int = int(keys[i])
+			if a_key < 0:
+				continue
+			for oz in range(-1, 2):
+				for ox in range(-1, 2):
+					var bucket: Variant = grid.get(a_key + ox * SPATIAL_BUCKET_STRIDE + oz)
+					if bucket == null:
+						continue
+					for item in bucket:
+						var j: int = int(item)
+						if j <= i:
+							continue
+						var b: Unit = units[j]
+						if not b.alive:
+							continue
+						# Units may only push friendly units aside; neutral and enemy
+						# units stay put so the player's units cannot shove other armies.
+						if not GameData.teams_allied(a.team, b.team):
+							continue
+						var pa: Vector3 = a.global_position
+						var pb: Vector3 = b.global_position
+						var dx: float = pb.x - pa.x
+						var dz: float = pb.z - pa.z
+						var min_dist: float = (a.radius + b.radius) * GameData.UNIT_COLLISION_FACTOR
+						var dist2: float = dx * dx + dz * dz
+						if dist2 >= min_dist * min_dist:
+							continue
+						var dist: float = sqrt(dist2)
+						var dir_x: float
+						var dir_z: float
+						if dist > 0.001:
+							dir_x = dx / dist
+							dir_z = dz / dist
+						else:
+							# Deterministic fallback direction for perfectly stacked units.
+							var ang: float = float((a.get_instance_id() + b.get_instance_id()) % 6283) * 0.001
+							dir_x = cos(ang)
+							dir_z = sin(ang)
+						var push: float = (min_dist - dist) * 0.52
+						_try_push_unit(a, Vector3(-dir_x * push, 0.0, -dir_z * push))
+						_try_push_unit(b, Vector3(dir_x * push, 0.0, dir_z * push))
+	# Units moved; the target/support index must be rebuilt on its next query.
+	_unit_grid_dirty = true
 
 func _try_push_unit(unit: Unit, delta: Vector3) -> void:
 	if unit == null or not unit.alive:
@@ -1622,6 +1771,75 @@ func spawn_effect_line(from: Vector3, to: Vector3, color: Color, duration: float
 	var t := create_tween()
 	t.tween_property(m, "scale", Vector3(0.01, 0.01, 1.0), duration)
 	t.tween_callback(m.queue_free)
+
+## A short, target-attached cue so support casts are legible in a crowded fight.
+## Heal: green ring plus a cross. Debuff: violet ring plus a falling arrow.
+## The caster-to-target line is still spawned separately.
+func spawn_support_target_effect(target: Unit, kind: String) -> void:
+	if not visual_enabled or target == null or not is_instance_valid(target) or not target.alive:
+		return
+	var is_heal: bool = kind == "heal"
+	var col: Color = Color(0.3, 1.0, 0.55) if is_heal else Color(0.8, 0.42, 1.0)
+	var root := Node3D.new()
+	root.name = "HealFx" if is_heal else "DebuffFx"
+	target.add_child(root)
+	root.position = Vector3(0.0, 0.16, 0.0)
+	root.scale = Vector3.ONE * 0.85
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(col.r, col.g, col.b, 0.95)
+	mat.emission_enabled = true
+	mat.emission = col * 1.4
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = target.radius * 0.62
+	torus.outer_radius = target.radius * 0.86
+	torus.rings = 24
+	torus.ring_segments = 8
+	ring.mesh = torus
+	ring.material_override = mat
+	ring.position.y = 0.05
+	root.add_child(ring)
+	var duration := 0.9
+	if is_heal:
+		for axis in [0, 1]:
+			var bar := MeshInstance3D.new()
+			var box := BoxMesh.new()
+			if axis == 0:
+				box.size = Vector3(target.radius * 0.95, 0.07, 0.17)
+			else:
+				box.size = Vector3(0.17, 0.07, target.radius * 0.95)
+			bar.mesh = box
+			bar.material_override = mat
+			bar.position.y = 0.2
+			root.add_child(bar)
+	else:
+		duration = 1.15
+		var shaft := MeshInstance3D.new()
+		var shaft_box := BoxMesh.new()
+		shaft_box.size = Vector3(0.1, 0.5, 0.1)
+		shaft.mesh = shaft_box
+		shaft.material_override = mat
+		shaft.position = Vector3(0.0, 3.05, 0.0)
+		root.add_child(shaft)
+		var head := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.0
+		cone.bottom_radius = 0.26
+		cone.height = 0.38
+		cone.radial_segments = 8
+		head.mesh = cone
+		head.material_override = mat
+		head.position = Vector3(0.0, 2.62, 0.0)
+		head.rotation_degrees = Vector3(180.0, 0.0, 0.0)
+		root.add_child(head)
+	# Bind the tween to the effect root (a child of the target) so it is killed
+	# automatically if the target dies before the fade finishes.
+	var t: Tween = root.create_tween()
+	t.tween_property(root, "scale", Vector3.ONE * 1.35, 0.3)
+	t.parallel().tween_property(mat, "albedo_color", Color(col.r, col.g, col.b, 0.0), duration)
+	t.tween_callback(root.queue_free)
 
 func _spawn_death_visual(entity: Entity) -> void:
 	if effects_root == null:

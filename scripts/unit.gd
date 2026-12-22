@@ -4,6 +4,9 @@ extends Entity
 const HOVER_HEIGHT := 2.4
 const REPATH_INTERVAL := 2.0
 const SCAN_INTERVAL := 0.25
+# Failed support searches (no valid target) retry on this cadence instead of
+# every simulation step. Successful casts still use heal_cooldown/debuff_cooldown.
+const SUPPORT_RETRY_INTERVAL := 0.4
 
 var unit_type: String = "melee"
 var stats: Dictionary = {}
@@ -414,12 +417,18 @@ func _update_support(dt: float) -> void:
 			ally.hp = minf(ally.max_hp, ally.hp + heal_amount)
 			heal_cd = heal_cooldown
 			game.spawn_effect_line(global_position, ally.global_position, Color(0.3, 1.0, 0.55))
+			game.spawn_support_target_effect(ally, "heal")
+		else:
+			heal_cd = SUPPORT_RETRY_INTERVAL
 	if debuff_amount > 0.0 and debuff_cd <= 0.0:
 		var enemy: Unit = game.find_debuff_target(self, debuff_range)
 		if enemy != null:
 			enemy.apply_debuff(debuff_duration, debuff_amount)
 			debuff_cd = debuff_cooldown
 			game.spawn_effect_line(global_position, enemy.global_position, Color(0.75, 0.4, 1.0))
+			game.spawn_support_target_effect(enemy, "debuff")
+		else:
+			debuff_cd = SUPPORT_RETRY_INTERVAL
 
 func apply_debuff(duration: float, amount: float) -> void:
 	debuff_timer = maxf(debuff_timer, duration)

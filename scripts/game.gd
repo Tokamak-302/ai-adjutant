@@ -9,6 +9,9 @@ const WAVE_INTERVAL := 120.0
 const BUILDING_GAP_CELLS := 1
 const FOG_PLANE_HEIGHT := 1.07
 const VISIBILITY_INTERVAL := 0.2
+const SFX_FULL_VOLUME_RADIUS := 24.0
+const SFX_MAX_HEARING_RADIUS := 120.0
+const SFX_MAX_ATTENUATION_DB := 36.0
 const SfxManagerScript := preload("res://scripts/sfx_manager.gd")
 const FogOverlayScript := preload("res://scripts/fog_overlay.gd")
 # Unit spatial index: 8m buckets keep target scans O(query area) instead of scanning
@@ -718,12 +721,69 @@ func place_building(team: int, kind: String, top_left: Vector2i, barracks_type: 
 	buildings_root.add_child(b)
 	buildings.append(b)
 	if not free:
-		play_sfx("build", -5.0)
+		play_sfx("build", -5.0, b)
 	return b
 
-func play_sfx(kind: String, volume_db: float = -4.0) -> void:
-	if sfx_manager != null and visual_enabled:
-		sfx_manager.play(kind, volume_db)
+func play_sfx(kind: String, volume_db: float = -4.0, source: Variant = null) -> void:
+	if sfx_manager == null or not visual_enabled:
+		return
+	var gain_db: float = 0.0
+	if source != null:
+		gain_db = sfx_gain_db(source)
+		if is_inf(gain_db):
+			return
+	sfx_manager.play(kind, volume_db + gain_db)
+
+## Returns the extra gain for a sound source, or -INF when it must stay silent.
+## Sources outside the camera view, hidden by fog, or farther than the hearing
+## radius from the camera's ground focus produce no sound at all.
+func sfx_gain_db(source: Variant) -> float:
+	var source_pos: Vector3 = Vector3.INF
+	if source is Vector3:
+		source_pos = source
+	elif source is Entity:
+		var entity: Entity = source as Entity
+		if not is_instance_valid(entity):
+			return -INF
+		if map_data != null and not GameData.teams_allied(entity.team, AI_TEAM):
+			if not is_cell_visible(map_data.world_to_cell(entity.get_horizontal_position())):
+				return -INF
+		source_pos = entity.get_horizontal_position()
+	else:
+		return 0.0
+	if not is_inside_tree():
+		return 0.0
+	var camera: Camera3D = get_viewport().get_camera_3d()
+	if camera == null:
+		return 0.0
+	if not _sfx_in_camera_view(camera, source_pos):
+		return -INF
+	var focus: Vector3 = _sfx_camera_focus(camera)
+	var distance: float = Vector2(source_pos.x - focus.x, source_pos.z - focus.z).length()
+	return sfx_distance_gain_db(distance)
+
+static func sfx_distance_gain_db(distance: float) -> float:
+	if distance >= SFX_MAX_HEARING_RADIUS:
+		return -INF
+	if distance <= SFX_FULL_VOLUME_RADIUS:
+		return 0.0
+	var t: float = (distance - SFX_FULL_VOLUME_RADIUS) / (SFX_MAX_HEARING_RADIUS - SFX_FULL_VOLUME_RADIUS)
+	return -SFX_MAX_ATTENUATION_DB * t * t
+
+func _sfx_in_camera_view(camera: Camera3D, source_pos: Vector3) -> bool:
+	if camera.is_position_behind(source_pos):
+		return false
+	var screen_pos: Vector2 = camera.unproject_position(source_pos)
+	return get_viewport().get_visible_rect().has_point(screen_pos)
+
+func _sfx_camera_focus(camera: Camera3D) -> Vector3:
+	var forward: Vector3 = -camera.global_transform.basis.z
+	if absf(forward.y) > 0.0001:
+		var t: float = -camera.global_position.y / forward.y
+		if t > 0.0:
+			var hit: Vector3 = camera.global_position + forward * t
+			return Vector3(hit.x, 0.0, hit.z)
+	return Vector3(camera.global_position.x, 0.0, camera.global_position.z)
 
 func place_starting_building(team: int, kind: String, top_left: Vector2i, barracks_type: String) -> Building:
 	return place_building(team, kind, top_left, barracks_type, true)
@@ -1180,7 +1240,7 @@ func find_debuff_target(unit: Unit, radius: float) -> Unit:
 func unit_perform_attack(attacker: Unit, target: Entity) -> void:
 	if target == null or not target.alive:
 		return
-	play_sfx("attack_ranged" if attacker.projectile != "" else "attack_melee", -6.0)
+	play_sfx("attack_ranged" if attacker.projectile != "" else "attack_melee", -6.0, attacker)
 	var dmg := attacker.atk_damage * attacker.damage_factor()
 	dmg *= _special_damage_multiplier(attacker.team, attacker.get_horizontal_position())
 	if attacker.projectile != "":
@@ -1326,7 +1386,7 @@ func _spawn_impact_visual(pos: Vector3) -> void:
 func building_perform_attack(attacker: Building, target: Entity) -> void:
 	if target == null or not target.alive:
 		return
-	play_sfx("attack_ranged", -7.0)
+	play_sfx("attack_ranged", -7.0, attacker)
 	var dmg := attacker.atk_damage
 	dmg *= _special_damage_multiplier(attacker.team, attacker.get_horizontal_position())
 	target.take_damage(dmg, attacker)
@@ -1371,7 +1431,7 @@ func on_entity_died(entity: Entity, source: Node = null) -> void:
 		release_worker(entity as Unit)
 	if visual_enabled:
 		_spawn_death_visual(entity)
-	play_sfx("death", -3.0)
+	play_sfx("death", -3.0, entity)
 	_notify_ai_entity_died(entity, source)
 
 func _notify_ai_entity_died(entity: Entity, source: Node = null) -> void:
@@ -1381,7 +1441,7 @@ func _notify_ai_entity_died(entity: Entity, source: Node = null) -> void:
 			commander.on_entity_died(entity, source as Entity)
 
 func on_building_complete(building: Building) -> void:
-	play_sfx("build_done", -4.0)
+	play_sfx("build_done", -4.0, building)
 	for ai_entry in ais.values():
 		var commander: AICommander = ai_entry
 		if commander != null:

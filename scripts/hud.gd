@@ -1742,16 +1742,13 @@ func _load_voice_clip(team_id: int, text: String) -> AudioStream:
 		return null
 	if _voice_clip_cache.has(path):
 		return _voice_clip_cache[path]
-	if not FileAccess.file_exists(path):
+	# Exported builds pack the imported .mp3str resource, not the raw .mp3
+	# source file, so read voice clips through the resource system. Opening
+	# res://assets/voice/... directly fails on the Web export and silences voice.
+	if not ResourceLoader.exists(path):
 		_voice_clip_cache[path] = null
 		return null
-	var file: FileAccess = FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return null
-	var data: PackedByteArray = file.get_buffer(file.get_length())
-	file.close()
-	var stream: AudioStreamMP3 = AudioStreamMP3.new()
-	var loaded: AudioStreamMP3 = stream.load_from_buffer(data) as AudioStreamMP3
+	var loaded: AudioStream = load(path) as AudioStream
 	if loaded == null:
 		_voice_clip_cache[path] = null
 		return null

@@ -8,7 +8,10 @@ const CAMERA_MIN_SIZE := 34.0
 const CAMERA_MAX_SIZE := 132.0
 const CAMERA_BOUND_MARGIN := 12.0
 const PAN_SPEED := 42.0
-const EDGE_PAN_MARGIN := 8.0
+const EDGE_PAN_MARGIN := 24.0
+const PAN_SMOOTHING := 14.0
+const MAX_PAN_DELTA := 0.05
+const PAN_STOP_EPSILON := 0.05
 const SELECT_DRAG_THRESHOLD := 6.0
 const SELECT_SCREEN_PADDING := 6.0
 const RECENT_ATTACK_FOCUS_WINDOW := 60.0
@@ -24,6 +27,9 @@ var _select_end: Vector2 = Vector2.ZERO
 var _middle_dragging: bool = false
 var _middle_drag_mouse: Vector2 = Vector2.ZERO
 var _middle_drag_target: Vector3 = Vector3.ZERO
+var _pan_velocity: Vector3 = Vector3.ZERO
+var _has_mouse_screen_pos: bool = false
+var _mouse_screen_pos: Vector2 = Vector2.ZERO
 var _shot_menu: bool = false
 
 var _help_paused_game: bool = false
@@ -198,6 +204,7 @@ func _reset_camera() -> void:
 	var ally_hq: Vector3 = game.get_primary_hq_position(0)
 	camera_target = Vector3(ally_hq.x * 0.75, 0.0, ally_hq.z * 0.75)
 	camera.size = CAMERA_DEFAULT_SIZE
+	_pan_velocity = Vector3.ZERO
 	_apply_camera_transform()
 
 ## Debug-only fast-forward for screenshots; the normal game loop advances by delta.
@@ -235,6 +242,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		_handle_mouse_button(event as InputEventMouseButton)
 
 func _input(event: InputEvent) -> void:
+	# Track the cursor from real input events. On the Web build the polled
+	# viewport mouse position can briefly report (0, 0), which made edge panning
+	# snap to the top-left corner and back.
+	if event is InputEventMouseMotion:
+		_mouse_screen_pos = (event as InputEventMouseMotion).position
+		_has_mouse_screen_pos = true
+	elif event is InputEventMouseButton:
+		_mouse_screen_pos = (event as InputEventMouseButton).position
+		_has_mouse_screen_pos = true
 	if event is InputEventKey:
 		var key_event: InputEventKey = event as InputEventKey
 		if key_event.pressed and not key_event.echo and key_event.keycode == KEY_TAB:
@@ -451,6 +467,7 @@ func _focus_ally_base() -> void:
 
 func _set_camera_focus(pos: Vector3) -> void:
 	camera_target = Vector3(clampf(pos.x, -_camera_bound(), _camera_bound()), 0.0, clampf(pos.z, -_camera_bound(), _camera_bound()))
+	_pan_velocity = Vector3.ZERO
 	_apply_camera_transform()
 
 func _focus_rally_point() -> void:
@@ -589,6 +606,7 @@ func _on_minimap_right_clicked(world_pos: Vector3) -> void:
 
 func _jump_camera_to_world(world_pos: Vector3) -> void:
 	camera_target = Vector3(clampf(world_pos.x, -_camera_bound(), _camera_bound()), 0.0, clampf(world_pos.z, -_camera_bound(), _camera_bound()))
+	_pan_velocity = Vector3.ZERO
 	_apply_camera_transform()
 
 func _update_middle_drag(mouse_pos: Vector2) -> void:
@@ -773,6 +791,8 @@ func _process(delta: float) -> void:
 		_cancel_selection()
 	if hud != null and not hud.is_modal_open() and camera != null:
 		_process_camera_pan(delta)
+	else:
+		_pan_velocity = Vector3.ZERO
 	_update_minimap_camera()
 	_update_range_rings()
 	if not _shot_ping_issued and _shot_ping_type != "" and game != null and game.sim_time >= 1.2:
@@ -880,9 +900,7 @@ func _process_camera_pan(delta: float) -> void:
 		input_dir.y += 1.0
 	if not _selecting and _screenshot_path == "":
 		input_dir += _edge_pan_direction()
-	if input_dir.length_squared() <= 0.0:
-		return
-	input_dir = input_dir.normalized()
+	input_dir = input_dir.limit_length(1.0)
 	var right: Vector3 = camera.global_transform.basis.x
 	right.y = 0.0
 	right = right.normalized()
@@ -890,8 +908,18 @@ func _process_camera_pan(delta: float) -> void:
 	screen_up.y = 0.0
 	screen_up = screen_up.normalized()
 	var pan_speed: float = PAN_SPEED * (camera.size / CAMERA_DEFAULT_SIZE)
-	camera_target += right * input_dir.x * pan_speed * delta
-	camera_target += screen_up * (-input_dir.y) * pan_speed * delta
+	var target_velocity: Vector3 = right * input_dir.x * pan_speed + screen_up * (-input_dir.y) * pan_speed
+	# Clamp long frames (tab switches, shader/audio stalls) so the camera never
+	# jumps, then ease the pan velocity in and out instead of snapping to full speed.
+	var pan_delta: float = clampf(delta, 0.0, MAX_PAN_DELTA)
+	if pan_delta <= 0.0:
+		return
+	var weight: float = 1.0 - exp(-PAN_SMOOTHING * pan_delta)
+	_pan_velocity = _pan_velocity.lerp(target_velocity, weight)
+	if target_velocity.length_squared() <= 0.0 and _pan_velocity.length() <= PAN_STOP_EPSILON:
+		_pan_velocity = Vector3.ZERO
+		return
+	camera_target += _pan_velocity * pan_delta
 	camera_target.x = clampf(camera_target.x, -_camera_bound(), _camera_bound())
 	camera_target.z = clampf(camera_target.z, -_camera_bound(), _camera_bound())
 	camera_target.y = 0.0
@@ -899,19 +927,19 @@ func _process_camera_pan(delta: float) -> void:
 
 func _edge_pan_direction() -> Vector2:
 	var viewport_size: Vector2 = get_viewport().get_visible_rect().size
-	if viewport_size.x <= 0.0 or viewport_size.y <= 0.0:
+	if viewport_size.x <= 0.0 or viewport_size.y <= 0.0 or not _has_mouse_screen_pos:
 		return Vector2.ZERO
-	var mouse_pos: Vector2 = get_viewport().get_mouse_position()
-	var direction: Vector2 = Vector2.ZERO
-	if mouse_pos.x <= EDGE_PAN_MARGIN:
-		direction.x -= 1.0
-	elif mouse_pos.x >= viewport_size.x - EDGE_PAN_MARGIN:
-		direction.x += 1.0
-	if mouse_pos.y <= EDGE_PAN_MARGIN:
-		direction.y -= 1.0
-	elif mouse_pos.y >= viewport_size.y - EDGE_PAN_MARGIN:
-		direction.y += 1.0
-	return direction
+	return Vector2(
+		_edge_pan_axis(_mouse_screen_pos.x, viewport_size.x),
+		_edge_pan_axis(_mouse_screen_pos.y, viewport_size.y)
+	)
+
+func _edge_pan_axis(position: float, extent: float) -> float:
+	if extent <= 0.0:
+		return 0.0
+	var left_proximity: float = clampf(1.0 - position / EDGE_PAN_MARGIN, 0.0, 1.0)
+	var right_proximity: float = clampf(1.0 - (extent - position) / EDGE_PAN_MARGIN, 0.0, 1.0)
+	return smoothstep(0.0, 1.0, right_proximity) - smoothstep(0.0, 1.0, left_proximity)
 
 func _issue_debug_ping(ping_type: String) -> void:
 	if game == null or game.map_data == null:

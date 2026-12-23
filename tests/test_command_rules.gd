@@ -18,6 +18,8 @@ func _run() -> void:
 	_test_manual_scout_queue()
 	_test_friendly_only_collision()
 	_test_air_collision_rules()
+	_test_mortar_splash_skips_air()
+	_test_barracks_production_groups()
 	print("command rules end failures=%d" % _failures)
 	quit(1 if _failures > 0 else 0)
 
@@ -189,6 +191,41 @@ func _test_air_collision_rules() -> void:
 	var air_b: Unit = _game.spawn_unit(3, "air", air_pos)
 	_game._resolve_unit_overlaps()
 	_check("friendly air units still spread apart", _dist_xz(air_a.global_position, air_b.global_position) > 0.2, "dist=%.2f" % _dist_xz(air_a.global_position, air_b.global_position))
+
+func _test_mortar_splash_skips_air() -> void:
+	_new_game(47)
+	var map: MapData = _game.map_data
+	var arena: Vector3 = _walkable_near(map, _ai._staging_origin() + Vector3(18.0, 0.0, 0.0))
+	var attacker: Unit = _game.spawn_unit(0, "siege", arena)
+	var air: Unit = _game.spawn_unit(1, "air", arena)
+	var ground: Unit = _game.spawn_unit(1, "ranged", _walkable_near(map, arena + Vector3(1.5, 0.0, 0.0)))
+	var air_hp: float = air.hp
+	var ground_hp: float = ground.hp
+	_game._apply_attack_damage(attacker, air, air.get_horizontal_position(), 50.0, 3.0)
+	_check("mortar splash does not hit air units", is_equal_approx(air.hp, air_hp), "air_hp=%.1f before=%.1f" % [air.hp, air_hp])
+	_check("mortar splash still hits ground units", ground.hp < ground_hp, "ground_hp=%.1f before=%.1f" % [ground.hp, ground_hp])
+
+func _test_barracks_production_groups() -> void:
+	_new_game(48)
+	_check("legacy unit id resolves to its shared group", GameData.barracks_group_for_value("ranged") == "infantry" and GameData.barracks_group_for_value("air") == "beast" and GameData.barracks_group_for_value("support") == "siege")
+	_game.ai = null
+	_game.team_resources[0] = 10000.0
+	var hq_pos: Vector3 = _game.get_primary_hq_position(0)
+	var groups: Array[String] = ["infantry", "beast", "siege"]
+	for group_id in groups:
+		var site: Vector2i = _game.find_build_site(0, "barracks", hq_pos, 10, 0.0, GameData.BASE_BUILD_RADIUS, true, Game.BUILDING_GAP_CELLS)
+		var b: Building = _game.place_building(0, "barracks", site, group_id, true)
+		_check("barracks %s uses shared label" % group_id, b != null and b.entity_label == GameData.barracks_group_name(group_id), str(b.entity_label) if b != null else "null")
+		if b == null:
+			continue
+		b.finish_now()
+		var units: Array = GameData.barracks_group_units(group_id)
+		var accepted: bool = true
+		for unit_type in units:
+			accepted = accepted and b.add_train_order(String(unit_type))
+		_check("%s barracks trains both group units" % group_id, accepted)
+		var outsider: String = "support" if group_id == "infantry" else "melee"
+		_check("%s barracks rejects other units" % group_id, not b.add_train_order(outsider))
 
 func _spawn_units_around(center: Vector3, count: int, unit_type: String) -> Array[Unit]:
 	var result: Array[Unit] = []

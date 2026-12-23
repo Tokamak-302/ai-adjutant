@@ -80,7 +80,8 @@ const PING_HISTORY_MAX := 40
 const HEAVY_LOSS_SURVIVOR_RATIO := 0.5
 const HEAVY_LOSS_MIN_PEAK := 4
 
-const BARRACK_BUILD_ORDER: Array[String] = ["ranged", "melee", "scout", "air", "support", "siege"]
+# Production group ids, in build priority order. Each group hosts two units.
+const BARRACK_BUILD_ORDER: Array[String] = ["infantry", "beast", "siege"]
 
 var game: Node = null
 var team: int = 0
@@ -796,19 +797,22 @@ func _own_barracks() -> Array[Building]:
 func _own_barracks_total() -> int:
 	return _own_barracks().size()
 
-func _barracks_type_count(unit_type: String) -> int:
+func _barracks_group_count(group_id: String) -> int:
 	var count: int = 0
 	for b in _own_barracks():
-		if b.barracks_type == unit_type:
+		if b.barracks_type == group_id:
 			count += 1
 	return count
 
-func _active_barracks_type_count(unit_type: String) -> int:
+func _active_barracks_group_count(group_id: String) -> int:
 	var count: int = 0
 	for b in _own_barracks():
-		if b.barracks_type == unit_type and not b.constructing:
+		if b.barracks_type == group_id and not b.constructing:
 			count += 1
 	return count
+
+func _barracks_group_for_unit(unit_type: String) -> String:
+	return GameData.barracks_group_for_unit(unit_type)
 
 func _tower_count() -> int:
 	var count: int = 0
@@ -833,22 +837,22 @@ func _desired_barracks_count() -> int:
 		desired = 6
 	var prod: Dictionary = _accepted_ping("production")
 	if not prod.is_empty():
-		desired = maxi(desired, _barracks_type_count(String(prod["barracks_type"])) + 1)
+		desired = maxi(desired, _barracks_group_count(String(prod["barracks_type"])) + 1)
 	if sim_time < production_priority_until:
 		desired = maxi(desired, _own_barracks_total() + 1)
 	return clampi(desired, 2, MAX_BARRACKS)
 
-func _missing_desired_barracks_type() -> String:
+func _missing_desired_barracks_group() -> String:
 	var total: int = _own_barracks_total()
 	var desired: int = _desired_barracks_count()
 	if total >= desired:
 		return ""
-	for t in BARRACK_BUILD_ORDER:
-		if _barracks_type_count(t) == 0:
-			return t
-	# All six types already exist: still add capacity while a production
+	for group_id in BARRACK_BUILD_ORDER:
+		if _barracks_group_count(group_id) == 0:
+			return group_id
+	# All three groups already exist: still add capacity while a production
 	# priority window (or a production ping) asks for another barracks.
-	return _first_missing_type()
+	return _first_missing_barracks_group()
 
 func _cycle_target(unit_type: String) -> int:
 	var ratio: float = _unit_ratio(unit_type)
@@ -857,10 +861,11 @@ func _cycle_target(unit_type: String) -> int:
 func _advance_cycle() -> void:
 	var all_met: bool = true
 	for t in GameData.UNIT_ORDER:
-		# A unit type cannot be produced before its barracks exists. Do not let missing
-		# infrastructure freeze the production cycle; the build order adds those barracks
-		# as the army grows, and the ratio applies to all types that are available.
-		if _barracks_type_count(t) <= 0:
+		# A unit type cannot be produced before a barracks for its production
+		# group exists. Do not let missing infrastructure freeze the production
+		# cycle; the build order adds those barracks as the army grows, and the
+		# ratio applies to all types that are available.
+		if _barracks_group_count(_barracks_group_for_unit(t)) <= 0:
 			continue
 		if game.count_team_units_and_queued(team, t) < _cycle_target(t):
 			all_met = false
@@ -889,7 +894,7 @@ func _queue_production() -> void:
 		for b in _own_barracks():
 			if occupied >= GameData.UNIT_CAP or type_count >= target:
 				break
-			if b.constructing or b.barracks_type != t or not b.queue_units.is_empty():
+			if b.constructing or not GameData.can_barracks_train(b.barracks_type, t) or not b.queue_units.is_empty():
 				continue
 			if available - cost < reserve_floor:
 				continue
@@ -942,16 +947,16 @@ func _strategy_build() -> void:
 	# other non-emergency project, including extra barracks beyond the usual
 	# planned-army targets.
 	if sim_time < production_priority_until:
-		var capacity_type: String = _missing_desired_barracks_type()
-		if capacity_type != "":
+		var capacity_group: String = _missing_desired_barracks_group()
+		if capacity_group != "":
 			var cap_cost: float = game.building_cost("barracks")
 			if spendable >= cap_cost:
-				var cap_site: Vector2i = _find_barracks_site(capacity_type)
+				var cap_site: Vector2i = _find_barracks_site(capacity_group)
 				if cap_site.x >= 0:
-					if _place_barracks(capacity_type, cap_site, 0) != null:
+					if _place_barracks(capacity_group, cap_site, 0) != null:
 						return
 			reserve_for_build = cap_cost
-			build_note = "产能优先：攒钱补%s兵营" % GameData.unit_label(capacity_type)
+			build_note = "产能优先：攒钱补%s" % GameData.barracks_group_name(capacity_group)
 			return
 
 	# Explicit "防守" ping: only add a defense tower near the marked point.
@@ -1012,17 +1017,17 @@ func _strategy_build() -> void:
 	if planned_army >= 10:
 		wanted_towers = 2
 
-	var missing: String = _missing_desired_barracks_type()
-	if missing != "":
+	var missing_group: String = _missing_desired_barracks_group()
+	if missing_group != "":
 		var barracks_cost: float = game.building_cost("barracks")
 		if spendable >= barracks_cost:
-			var site: Vector2i = _find_barracks_site(missing)
+			var site: Vector2i = _find_barracks_site(missing_group)
 			if site.x >= 0:
-				var barracks: Building = _place_barracks(missing, site, 0)
+				var barracks: Building = _place_barracks(missing_group, site, 0)
 				if barracks != null:
 					return
 		reserve_for_build = barracks_cost
-		build_note = "攒钱建%s兵营" % GameData.unit_label(missing)
+		build_note = "攒钱建%s" % GameData.barracks_group_name(missing_group)
 		return
 
 	if _tower_count() < wanted_towers:
@@ -1223,17 +1228,17 @@ func _pick_upgrade_hq() -> Building:
 			return building
 	return null
 
-func _place_barracks(unit_type: String, site: Vector2i, ping_id: int) -> Building:
+func _place_barracks(group_id: String, site: Vector2i, ping_id: int) -> Building:
 	if site.x < 0:
 		return null
 	var cost: float = game.building_cost("barracks")
 	if float(game.team_resources.get(team, 0.0)) < cost:
 		return null
-	var built: Building = game.place_building(team, "barracks", site, unit_type, false)
+	var built: Building = game.place_building(team, "barracks", site, group_id, false)
 	if built == null:
 		return null
 	spent_production += cost
-	game.add_log("%s开始建造%s兵营" % [GameData.team_name(team), GameData.unit_label(unit_type)])
+	game.add_log("%s开始建造%s" % [GameData.team_name(team), GameData.barracks_group_name(group_id)])
 	if ping_id != 0 and pings_by_id.has(ping_id):
 		var ping: Dictionary = pings_by_id[ping_id]
 		ping["building_id"] = built.get_instance_id()
@@ -2056,7 +2061,8 @@ func receive_ping(type: String, pos: Vector3, automatic: bool = false) -> Dictio
 		"auto": automatic,
 	}
 	if type == "production":
-		ping["barracks_type"] = _first_missing_type()
+		# Stores a production group id; the key keeps its historical name.
+		ping["barracks_type"] = _first_missing_barracks_group()
 	ping["marker_visible"] = game.visual_enabled and _is_friendly_commander()
 	if _is_friendly_commander():
 		var pending_color: Color = GameData.AI_PING_COLOR if is_preview else GameData.PING_PENDING_COLOR
@@ -2118,24 +2124,24 @@ func _retreat_to_rally() -> void:
 	# This is the commander's own decision, so it does not wait for player input.
 	_decide_ping(ping)
 
-func _first_missing_type() -> String:
+func _first_missing_barracks_group() -> String:
 	var total: int = _own_barracks_total()
 	var desired: int = _desired_barracks_count()
 	if total < desired:
-		for t in BARRACK_BUILD_ORDER:
-			if _barracks_type_count(t) == 0:
-				return t
-	for t in BARRACK_BUILD_ORDER:
-		if _barracks_type_count(t) == 0:
-			return t
-	# Everything exists: duplicate the least numerous type.
-	var best: String = "ranged"
+		for group_id in BARRACK_BUILD_ORDER:
+			if _barracks_group_count(group_id) == 0:
+				return group_id
+	for group_id in BARRACK_BUILD_ORDER:
+		if _barracks_group_count(group_id) == 0:
+			return group_id
+	# All groups exist: duplicate the least numerous group.
+	var best: String = "infantry"
 	var best_count: int = 999999
-	for t in BARRACK_BUILD_ORDER:
-		var count: int = _barracks_type_count(t)
+	for group_id in BARRACK_BUILD_ORDER:
+		var count: int = _barracks_group_count(group_id)
 		if count < best_count:
 			best_count = count
-			best = t
+			best = group_id
 	return best
 
 func _trim_ping_history() -> void:
@@ -2305,10 +2311,10 @@ func _validate_ping(ping: Dictionary) -> Dictionary:
 	var pos: Vector3 = ping["pos"]
 	match type:
 		"production":
-			var bt: String = String(ping.get("barracks_type", ""))
+			var bt: String = GameData.barracks_group_for_value(String(ping.get("barracks_type", "")))
 			if bt == "":
 				return {"ok": false, "reason": "没有可补的兵营类型"}
-			if _active_barracks_type_count(bt) >= MAX_BARRACKS:
+			if _active_barracks_group_count(bt) >= MAX_BARRACKS:
 				return {"ok": false, "reason": "这种兵营已经够多了"}
 			var site: Vector2i = _find_production_site(pos)
 			if site.x < 0:

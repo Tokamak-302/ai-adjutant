@@ -2,6 +2,7 @@ class_name Building
 extends Entity
 
 var building_kind: String = "hq"
+# Production group id for barracks (see GameData.BARRACK_GROUPS); not a unit id.
 var barracks_type: String = ""
 var top_left: Vector2i = Vector2i.ZERO
 var constructing: bool = true
@@ -44,7 +45,7 @@ func setup(p_game: Node, p_team: int, kind: String, p_top_left: Vector2i, p_barr
 	game = p_game
 	team = p_team
 	building_kind = kind
-	barracks_type = p_barracks_type
+	barracks_type = GameData.barracks_group_for_value(p_barracks_type) if kind == "barracks" else ""
 	top_left = p_top_left
 	cell = p_top_left
 	is_building_entity = true
@@ -68,7 +69,7 @@ func setup(p_game: Node, p_team: int, kind: String, p_top_left: Vector2i, p_barr
 			max_hp = float(GameData.BARRACKS["hp"])
 			radius = float(GameData.BARRACKS["radius"])
 			build_time = float(GameData.BARRACKS["build_time"])
-			entity_label = "%s兵营" % GameData.unit_label(barracks_type)
+			entity_label = GameData.barracks_group_name(barracks_type)
 			vision = GameData.BUILDING_VISION_RADIUS
 		"tower":
 			max_hp = float(GameData.TOWER["hp"])
@@ -161,7 +162,9 @@ func _build_visual() -> void:
 			_add_box(Vector3(2.6, 0.22, 1.2), Vector3(0, 2.85, 2.45), roof)
 			_add_cylinder(0.13, 0.13, 2.4, Vector3(-0.95, 1.45, 2.75), stone)
 			_add_cylinder(0.13, 0.13, 2.4, Vector3(0.95, 1.45, 2.75), stone)
-			var bcol := GameData.UNITS.get(barracks_type, {}).get("color", col) as Color
+			var group_units: Array = GameData.barracks_group_units(barracks_type)
+			var first_unit: String = String(group_units[0]) if not group_units.is_empty() else ""
+			var bcol := GameData.UNITS.get(first_unit, {}).get("color", col) as Color
 			var bmat := StandardMaterial3D.new()
 			bmat.albedo_color = bcol
 			bmat.emission_enabled = true
@@ -423,7 +426,7 @@ func get_next_upgrade_cost() -> float:
 		return -1.0
 	return float(GameData.HQ["upgrade_costs"][upgrade_level])
 
-func get_barracks_unit_type() -> String:
+func get_barracks_group() -> String:
 	return barracks_type
 
 func add_train_order(unit_type: String) -> bool:
@@ -435,8 +438,9 @@ func add_train_order(unit_type: String) -> bool:
 		if not is_worker:
 			return false
 	elif building_kind == "barracks":
-		# Barracks keep the combat roster; workers are an HQ product.
-		if is_worker:
+		# Barracks keep the combat roster; workers are an HQ product. Each
+		# barracks group may train only the two units assigned to it.
+		if is_worker or not GameData.can_barracks_train(barracks_type, unit_type):
 			return false
 	else:
 		return false

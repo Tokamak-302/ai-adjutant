@@ -539,8 +539,8 @@ func _spawn_starting_bases() -> void:
 	var enemy_hq_pos := get_primary_hq_position(1)
 	place_starting_near(1, "tower", enemy_hq_pos + Vector3(-24.0, 0.0, 8.0), 8)
 	place_starting_near(1, "tower", enemy_hq_pos + Vector3(-10.0, 0.0, 22.0), 8)
-	place_starting_near(1, "barracks", enemy_hq_pos + Vector3(14.0, 0.0, 14.0), 8, "melee")
-	place_starting_near(1, "barracks", enemy_hq_pos + Vector3(-16.0, 0.0, -8.0), 8, "ranged")
+	place_starting_near(1, "barracks", enemy_hq_pos + Vector3(14.0, 0.0, 14.0), 8, "infantry")
+	place_starting_near(1, "barracks", enemy_hq_pos + Vector3(-16.0, 0.0, -8.0), 8, "beast")
 
 func _spawn_commanders() -> void:
 	var teams: Array[int] = [GameData.TEAM_ALLY]
@@ -1256,7 +1256,9 @@ func _apply_attack_damage(attacker: Entity, target: Variant, center: Vector3, dm
 	if splash > 0.0:
 		var victims: Array[Entity] = []
 		for u in units:
-			if u.alive and not GameData.teams_allied(u.team, attacker.team) and _dist_xz(u.get_horizontal_position(), center) <= splash + u.radius:
+			# Ground splash (the mortar) never reaches flying units; only a
+			# direct air-capable attack may damage them.
+			if u.alive and not u.is_air() and not GameData.teams_allied(u.team, attacker.team) and _dist_xz(u.get_horizontal_position(), center) <= splash + u.radius:
 				victims.append(u)
 		for b in buildings:
 			if b.alive and not GameData.teams_allied(b.team, attacker.team) and _dist_xz(b.get_horizontal_position(), center) <= splash + b.radius:

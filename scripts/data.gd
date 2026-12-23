@@ -129,6 +129,15 @@ const BARRACKS := {
 	"name": "兵营", "hp": 800.0, "cost": 140.0, "build_time": 30.0, "radius": 3.0,
 }
 
+# Three production groups replace the old one-building-per-unit roster. A
+# barracks is keyed by its group and can train either unit in that group.
+const BARRACK_GROUPS := {
+	"infantry": {"name": "步兵火枪兵营", "units": ["melee", "ranged"]},
+	"beast": {"name": "狼骑飞龙兵营", "units": ["scout", "air"]},
+	"siege": {"name": "火炮祭司兵营", "units": ["siege", "support"]},
+}
+const BARRACK_GROUP_ORDER: Array[String] = ["infantry", "beast", "siege"]
+
 # Footprints are expressed as cell offsets from the building's top-left cell.
 const FOOTPRINTS := {
 	"hq": [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)],
@@ -253,6 +262,29 @@ static func unit_cost(unit_type: String) -> float:
 
 static func is_worker_type(unit_type: String) -> bool:
 	return unit_type == WORKER_TYPE
+
+static func barracks_group_for_unit(unit_type: String) -> String:
+	for group_id in BARRACK_GROUP_ORDER:
+		if unit_type in barracks_group_units(group_id):
+			return group_id
+	return ""
+
+static func barracks_group_for_value(value: String) -> String:
+	# Accept both a group id and a legacy unit id so old saves/callers still map
+	# onto the shared production building.
+	if BARRACK_GROUPS.has(value):
+		return value
+	return barracks_group_for_unit(value)
+
+static func barracks_group_units(group_id: String) -> Array:
+	var group: Dictionary = BARRACK_GROUPS.get(group_id, {})
+	return group.get("units", [])
+
+static func barracks_group_name(group_id: String) -> String:
+	return String(BARRACK_GROUPS.get(group_id, {}).get("name", "兵营"))
+
+static func can_barracks_train(group_id: String, unit_type: String) -> bool:
+	return unit_type in barracks_group_units(group_id)
 
 static func team_color(team: int) -> Color:
 	return TEAM_COLORS.get(team, Color(0.8, 0.8, 0.8))
